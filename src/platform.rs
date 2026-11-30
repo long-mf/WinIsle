@@ -3,7 +3,7 @@
 #![allow(non_snake_case, non_camel_case_types, dead_code)]
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicIsize, AtomicU32, AtomicUsize, Ordering};
 
 pub type HWND = isize;
 pub type WNDENUMPROC = Option<unsafe extern "system" fn(HWND, isize) -> i32>;
@@ -303,6 +303,28 @@ static DRAGGING: AtomicI32 = AtomicI32::new(0);
 /// UIPI 会让中完整性进程的 GetAsyncKeyState 一直返回 0，导致拖动完全失效。
 static LBUTTON_MSG: AtomicI32 = AtomicI32::new(0);
 
+// ── 高频鼠标移动合帧 ────────────────────────────────────────────────
+// Windows 上 1000Hz 鼠标会给窗口连续投递 WM_MOUSEMOVE，egui-winit 对每条消息都
+// request_repaint → 整窗以数百 FPS 重绘，表现为“鼠标一动 CPU 就高”。
+// 这里把间隔小于 16ms 的移动消息合并，只保留最后一帧并通过 SetTimer 补发，
+// 使 UI 仍按 ~60fps 跟随指针，同时避免为每个原始消息重绘整窗。
+static PMOVE_VALID: AtomicI32 = AtomicI32::new(0);
+static PMOVE_LP: AtomicIsize = AtomicIsize::new(0);
+static PMOVE_WP: AtomicUsize = AtomicUsize::new(0);
+static PMOVE_LAST_TICK: AtomicU32 = AtomicU32::new(0);
+static PMOVE_TIMER_ON: AtomicI32 = AtomicI32::new(0);
+const PMOVE_TIMER_ID: usize = 0x0B16;
+const PMOVE_MS: u32 = 16;
+
+unsafe fn flush_pending_mouse_move(hwnd: HWND) {
+    if PMOVE_VALID.swap(0, Ordering::SeqCst) != 0 {
+        let lp = PMOVE_LP.load(Ordering::SeqCst);
+        let wp = PMOVE_WP.load(Ordering::SeqCst);
+        PMOVE_LAST_TICK.store(GetTickCount(), Ordering::SeqCst);
+        CallWindowProcW(ORIG_ERASE, hwnd, WM_MOUSEMOVE, wp, lp);
+    }
+}
+
 /// 设置“正在拖动”状态（由主线程调用）。
 pub fn set_dragging(on: bool) {
     DRAGGING.store(on as i32, Ordering::Relaxed);
@@ -357,6 +379,36 @@ unsafe fn dark_brush() -> isize {
 }
 
 unsafe extern "system" fn erase_wndproc(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> isize {
+    // 高频移动合帧：先冲刷上一帧被暂存的最终位置，再按 16ms 节流。
+    if msg == WM_MOUSEMOVE {
+        LBUTTON_MSG.store(if (wparam & MK_LBUTTON) != 0 { 1 } else { 0 }, Ordering::SeqCst);
+        let now = GetTickCount();
+        let last = PMOVE_LAST_TICK.load(Ordering::SeqCst);
+        if last != 0 && now.wrapping_sub(last) < PMOVE_MS {
+            PMOVE_LP.store(lparam, Ordering::SeqCst);
+            PMOVE_WP.store(wparam, Ordering::SeqCst);
+            PMOVE_VALID.store(1, Ordering::SeqCst);
+            if PMOVE_TIMER_ON.swap(1, Ordering::SeqCst) == 0 {
+                SetTimer(hwnd, PMOVE_TIMER_ID, PMOVE_MS, 0);
+            }
+            return 0;
+        }
+        if PMOVE_TIMER_ON.swap(0, Ordering::SeqCst) != 0 {
+            KillTimer(hwnd, PMOVE_TIMER_ID);
+            PMOVE_VALID.store(0, Ordering::SeqCst);
+        }
+        PMOVE_LAST_TICK.store(now, Ordering::SeqCst);
+    } else if msg == WM_TIMER && wparam == PMOVE_TIMER_ID {
+        PMOVE_TIMER_ON.store(0, Ordering::SeqCst);
+        flush_pending_mouse_move(hwnd);
+        return 0;
+    } else if msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP {
+        // 点击前先把暂存的最后位置交给 winit，保证命中/点击坐标不滞后。
+        if PMOVE_TIMER_ON.swap(0, Ordering::SeqCst) != 0 {
+            KillTimer(hwnd, PMOVE_TIMER_ID);
+        }
+        flush_pending_mouse_move(hwnd);
+    }
     // 命中测试（兜底）：岛体/面板内返回 HTCLIENT 可交互；其余返回 HTTRANSPARENT。
     // 真正的整窗跨进程穿透由后台 8ms 轮询线程通过 WS_EX_TRANSPARENT 开关（见 start_click_through_poller）。
     if msg == WM_NCHITTEST && HIT_ON.load(Ordering::Relaxed) != 0 {

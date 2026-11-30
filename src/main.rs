@@ -2375,12 +2375,20 @@ if std::env::var_os("WINISLE_NO_LAYERED").is_none() {
             self.collapse_at = None;
         } else if self.target > 0.5 {
             match self.collapse_at {
-                None => self.collapse_at = Some(now + Duration::from_millis(self.cfg.delay_ms as u64)),
+                None => {
+                    let delay = Duration::from_millis(self.cfg.delay_ms as u64);
+                    self.collapse_at = Some(now + delay);
+                    // 即使当前没有音乐等动态内容驱动重绘，也要在悬停延迟到点后醒来收起；
+                    // 否则静态展开态会一直等下一分钟的空闲帧，表现为“不会自动缩回”。
+                    ctx.request_repaint_after(delay);
+                }
                 Some(t) if now >= t => {
                     self.target = 0.0;
                     self.collapse_at = None;
                 }
-                _ => {}
+                Some(t) => {
+                    ctx.request_repaint_after(t.saturating_duration_since(now));
+                }
             }
         }
         let dt = ctx.input(|i| i.stable_dt).min(0.05);
@@ -3082,6 +3090,29 @@ if let Some((_, d)) = platform::netease_posdur_cached() {
             }
         }
         Some(idx)
+    }
+
+    /// 当前歌词行的大致持续时间（秒），用于让走马灯在中线后再开始。
+    fn lyric_line_dur(&self, idx: usize) -> f64 {
+        if idx >= self.lyr_lines.len() {
+            return 0.55;
+        }
+        let cur = self.lyr_lines[idx].t;
+        let mut est = 0.30_f64;
+        for ch in self.lyr_lines[idx].text.chars() {
+            if ch.is_whitespace() {
+                est += 0.16;
+            } else {
+                est += if (ch as u32) < 0x2E80 { 0.12 } else { 0.28 };
+            }
+        }
+        let next = self.lyr_lines.get(idx + 1).map(|l| l.t).unwrap_or(cur + est);
+        let gap = (next - cur).max(0.0);
+        if gap > 0.55 {
+            (gap * 0.94).min(est * 2.2).max(0.55)
+        } else {
+            est.max(0.55)
+        }
     }
 
     fn line_progress(&self, idx: usize) -> f32 {
@@ -3896,16 +3927,16 @@ if self.hwnd == 0 {
                             let obase = egui::Color32::from_rgba_unmultiplied(200, 205, 218, oa);
                             self.draw_lyric_offset(
                                 &painter, text_rect, text_rect, ody, ot,
-                                egui::FontId::proportional(14.0), obase, obase, 0.0, *olt, false, self.cfg.edge_fade,
+                                egui::FontId::proportional(14.0), obase, obase, 0.0, *olt, 0.0, false, self.cfg.edge_fade,
                             );
                         }
                         let ndy = lh * (1.0 - roll);
                         self.draw_lyric_offset(
                             &painter, text_rect, text_rect, ndy, &line,
-                            egui::FontId::proportional(14.0), base, fill_green, prog, lt, false, self.cfg.edge_fade,
+                            egui::FontId::proportional(14.0), base, fill_green, prog, lt, self.lyric_line_dur(i), false, self.cfg.edge_fade,
                         );
                     } else {
-                        self.draw_lyric_line(&painter, text_rect, &line, egui::FontId::proportional(14.0), base, fill_green, prog, lt, false, self.cfg.edge_fade);
+                        self.draw_lyric_line(&painter, text_rect, &line, egui::FontId::proportional(14.0), base, fill_green, prog, lt, self.lyric_line_dur(i), false, self.cfg.edge_fade);
                     }
                 } else {
                     let text = if self.music.title.is_empty() {
@@ -4553,12 +4584,12 @@ fn draw_collapsed_lyrics(&mut self, painter: &egui::Painter, text_rect: egui::Re
                     let ody = -lh * roll;
                     let oa = ((am as f32) * (1.0 - roll)).clamp(0.0, 255.0) as u8;
                     let obase = egui::Color32::from_rgba_unmultiplied(200, 205, 218, oa);
-                    self.draw_lyric_offset(painter, text_rect, text_rect, ody, ot, egui::FontId::proportional(LYRIC_COLLAPSED_PT), obase, obase, 0.0, *olt, false, self.cfg.edge_fade);
+                    self.draw_lyric_offset(painter, text_rect, text_rect, ody, ot, egui::FontId::proportional(LYRIC_COLLAPSED_PT), obase, obase, 0.0, *olt, 0.0, false, self.cfg.edge_fade);
                 }
                 let ndy = lh * (1.0 - roll);
-                self.draw_lyric_offset(painter, text_rect, text_rect, ndy, &line, egui::FontId::proportional(LYRIC_COLLAPSED_PT), base, fill_green, prog, lt, false, self.cfg.edge_fade);
+                self.draw_lyric_offset(painter, text_rect, text_rect, ndy, &line, egui::FontId::proportional(LYRIC_COLLAPSED_PT), base, fill_green, prog, lt, self.lyric_line_dur(i), false, self.cfg.edge_fade);
             } else {
-                self.draw_lyric_line(painter, text_rect, &line, egui::FontId::proportional(LYRIC_COLLAPSED_PT), base, fill_green, prog, lt, false, self.cfg.edge_fade);
+                self.draw_lyric_line(painter, text_rect, &line, egui::FontId::proportional(LYRIC_COLLAPSED_PT), base, fill_green, prog, lt, self.lyric_line_dur(i), false, self.cfg.edge_fade);
             }
         } else {
             let text = if self.music.title.is_empty() {
@@ -4948,6 +4979,22 @@ if fade_right {
         )
     }
 
+    /// 长歌词先完整展示开头，不立刻滚动；1 秒后按时间匀速走马灯。
+    fn lyric_scroll_off(&self, tw: f32, width: f32, prog: f32, lt: f64, dur: f64) -> f32 {
+        let max_off = (tw - width).max(0.0);
+        if max_off <= 0.0 || prog <= 0.0 {
+            return 0.0;
+        }
+        let start = 1.0_f64;
+        if lt <= start {
+            return 0.0;
+        }
+        // 起步后按真实时间匀速推进，不受逐字进度抖动影响；速度按本行剩余时间自适应，尽量在句末前展示完整。
+        let remaining = (dur - start).max(0.3);
+        let speed = ((max_off as f64) / remaining).clamp(30.0, 180.0) as f32;
+        (((lt - start) as f32) * speed).min(max_off)
+    }
+
     fn draw_lyric_line(
         &self,
         painter: &egui::Painter,
@@ -4958,6 +5005,7 @@ if fade_right {
         fill: egui::Color32,
         prog: f32,
         t: f64,
+        dur: f64,
         left_align: bool,
         left_fade: bool,
     ) {
@@ -4967,8 +5015,7 @@ if fade_right {
         let scroll = tw > rect.width();
 
         let off = if scroll {
-            let max_off = (tw - rect.width()).max(0.0);
-            ((t * 30.0) as f32).min(max_off)
+            self.lyric_scroll_off(tw, rect.width(), prog, t, dur)
         } else {
             0.0
         };
@@ -5037,6 +5084,7 @@ fn draw_instrumental_art(&self, painter: &egui::Painter, rect: egui::Rect, cy: f
         fill: egui::Color32,
         prog: f32,
         t: f64,
+        dur: f64,
         left_align: bool,
         left_fade: bool,
     ) {
@@ -5046,8 +5094,7 @@ fn draw_instrumental_art(&self, painter: &egui::Painter, rect: egui::Rect, cy: f
         let y = rect.center().y - gh * 0.5 + dy;
         let scroll = tw > rect.width();
         let off = if scroll {
-            let max_off = (tw - rect.width()).max(0.0);
-            ((t * 30.0) as f32).min(max_off)
+            self.lyric_scroll_off(tw, rect.width(), prog, t, dur)
         } else {
             0.0
         };
@@ -5530,13 +5577,13 @@ let clip = painter.with_clip_rect(lyric_rect);
                     let fill = if self.cfg.char_green { green } else { gdim };
                     let gdim = self.fade_lyric_color(gdim, y, y + row_h, lyric_rect);
                     let fill = self.fade_lyric_color(fill, y, y + row_h, lyric_rect);
-                    self.draw_lyric_line(&clip, lrect, &self.lyr_lines[i].text, line_font.clone(), gdim, fill, pr, lt, false, false);
+                    self.draw_lyric_line(&clip, lrect, &self.lyr_lines[i].text, line_font.clone(), gdim, fill, pr, lt, self.lyric_line_dur(i), false, false);
                 } else {
                     let fc = self.fade_lyric_color(faint, y, y + row_h, lyric_rect);
                     // ?
                     // 
 let ilt = (self.lyric_time() - self.lyr_lines[i].t).max(0.0);
-                    self.draw_lyric_line(&clip, lrect, &self.lyr_lines[i].text, line_font.clone(), fc, fc, 0.0, ilt, false, false);
+                    self.draw_lyric_line(&clip, lrect, &self.lyr_lines[i].text, line_font.clone(), fc, fc, 0.0, ilt, self.lyric_line_dur(i), false, false);
                 }
             }
         } else if show_trial_hint {
