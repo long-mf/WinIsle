@@ -1,17 +1,17 @@
 {
-    "version": "0.1.68",
-    "notes": "WinIsle v0.1.68：修复已完成/归档字体颜色、换行待办收起展开重排、行内编辑保持多行，修复输入法组词中断后退格无法删除。",
-    "setup": {
-        "name": "WinIsle-Setup-0.1.68.exe",
-        "url": "download/WinIsle-Setup-0.1.68.exe",
-        "size": 6116337,
-        "sha256": "7207a3e3c4c5e0650b3d8734380c140f100fa122133f68e8690f2223bfae231f"
-    },
-    "portable": {
-        "name": "WinIsle-0.1.68-portable.zip",
-        "url": "download/WinIsle-0.1.68-portable.zip",
-        "size": 5388786,
-        "sha256": "4fa10fb8b7ea36e5e4e42e08ba9733cba170bb212c4935f45558d10fd0eca23d"
-    },
-    "pub_date": "2026-11-28"
+  "version": "0.1.69",
+  "notes": "WinIsle v0.1.69：大幅降低内存占用（字体改为只读内存映射，私有内存约 215MB→80MB）；音乐页 CPU 优化（长标题走马灯与 CDP 连接复用）；修复汽水客户端播放卡顿；各模块空闲 CPU 优化。",
+  "setup": {
+    "name": "WinIsle-Setup-0.1.69.exe",
+    "url": "download/WinIsle-Setup-0.1.69.exe",
+    "size": 6120970,
+    "sha256": "52d9f0e58620b81d23d465f1bb78516544e8086d71c52a4b65b8938e7a49710c"
+  },
+  "portable": {
+    "name": "WinIsle-0.1.69-portable.zip",
+    "url": "download/WinIsle-0.1.69-portable.zip",
+    "size": 5396601,
+    "sha256": "0b5bc43ac56ce53b5b2d9b393ca6854459541aa6c82116e6ce94050bb81876e5"
+  },
+  "pub_date": "2026-11-30"
 }

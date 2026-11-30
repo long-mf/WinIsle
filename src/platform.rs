@@ -73,6 +73,58 @@ extern "system" {
     fn CreateMutexW(lpMutexAttributes: *mut c_void, bInitialOwner: i32, lpName: *const u16) -> *mut c_void;
     fn GetLastError() -> u32;
     fn GetCurrentProcessId() -> u32;
+    fn CreateFileW(lpFileName: *const u16, dwDesiredAccess: u32, dwShareMode: u32, lpSecurityAttributes: *mut c_void, dwCreationDisposition: u32, dwFlagsAndAttributes: u32, hTemplateFile: isize) -> isize;
+    fn CreateFileMappingW(hFile: isize, lpFileMappingAttributes: *mut c_void, flProtect: u32, dwMaximumSizeHigh: u32, dwMaximumSizeLow: u32, lpName: *const u16) -> isize;
+    fn MapViewOfFile(hFileMappingObject: isize, dwDesiredAccess: u32, dwFileOffsetHigh: u32, dwFileOffsetLow: u32, dwNumberOfBytesToMap: usize) -> *mut c_void;
+    fn GetFileSizeEx(hFile: isize, lpFileSize: *mut i64) -> i32;
+}
+
+/// 以只读内存映射方式打开字体文件，返回进程生命周期内有效的字节切片。
+/// 字体文件只读且常驻，不需要复制到私有堆；相比 std::fs::read 可显著降低私有内存。
+/// 映射视图故意不释放（进程退出时由系统回收）；文件/映射句柄在建立视图后即可关闭。
+pub fn map_font_file(path: &str) -> Option<&'static [u8]> {
+    use std::os::windows::ffi::OsStrExt;
+    let wide: Vec<u16> = std::ffi::OsStr::new(path)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        const GENERIC_READ: u32 = 0x8000_0000;
+        const FILE_SHARE_READ: u32 = 0x0000_0001;
+        const OPEN_EXISTING: u32 = 3;
+        const FILE_ATTRIBUTE_NORMAL: u32 = 0x0000_0080;
+        const PAGE_READONLY: u32 = 0x02;
+        const FILE_MAP_READ: u32 = 0x0004;
+        const INVALID_HANDLE_VALUE: isize = -1;
+        let h = CreateFileW(
+            wide.as_ptr(),
+            GENERIC_READ,
+            FILE_SHARE_READ,
+            std::ptr::null_mut(),
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            0,
+        );
+        if h == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let mut size: i64 = 0;
+        if GetFileSizeEx(h, &mut size) == 0 || size <= 0 {
+            let _ = CloseHandle(h);
+            return None;
+        }
+        let m = CreateFileMappingW(h, std::ptr::null_mut(), PAGE_READONLY, 0, 0, std::ptr::null());
+        let _ = CloseHandle(h);
+        if m == 0 {
+            return None;
+        }
+        let view = MapViewOfFile(m, FILE_MAP_READ, 0, 0, size as usize);
+        let _ = CloseHandle(m);
+        if view.is_null() {
+            return None;
+        }
+        Some(std::slice::from_raw_parts(view as *const u8, size as usize))
+    }
 }
 
 const ERROR_ALREADY_EXISTS: u32 = 183;

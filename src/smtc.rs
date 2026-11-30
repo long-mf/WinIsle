@@ -174,7 +174,7 @@ fn worker(shared: Arc<Mutex<Track>>, cmd_rx: Receiver<Cmd>) {
             last_title = t.title.clone();
         }
         let _ = last_pos_at;
-        if tick % 5 == 0 {
+        if tick % 5 == 0 && std::env::var_os("WINISLE_SMTC_LOG").is_some() {
             dlog(&format!(
                 "snap title={:?} app={:?} haspos={} pos={:.2} dur={:.1} playing={}",
                 t.title, t.app_id, t.has_position, t.position, t.duration, t.playing

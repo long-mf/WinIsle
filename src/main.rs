@@ -433,9 +433,22 @@ fn trigger_path() -> PathBuf {
 }
 
 fn trigger_mtime() -> Option<std::time::SystemTime> {
-    std::fs::metadata(trigger_path())
+    // 每帧对 trigger 文件做 metadata 在杀软/机械盘上可能阻塞数毫秒；触发文件不需要毫秒级响应，
+    // 缓存 500ms 后再查即可，避免 60fps 时无谓的文件系统调用拖慢主线程。
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<(std::time::Instant, Option<std::time::SystemTime>)>> =
+        std::sync::OnceLock::new();
+    let m = CACHE.get_or_init(|| {
+        std::sync::Mutex::new((std::time::Instant::now() - std::time::Duration::from_secs(10), None))
+    });
+    let mut g = m.lock().ok()?;
+    if g.0.elapsed() < std::time::Duration::from_millis(500) {
+        return g.1;
+    }
+    let t = std::fs::metadata(trigger_path())
         .ok()
-        .and_then(|m| m.modified().ok())
+        .and_then(|m| m.modified().ok());
+    *g = (std::time::Instant::now(), t);
+    t
 }
 
 impl Config {
@@ -2312,7 +2325,7 @@ if std::env::var_os("WINISLE_NO_LAYERED").is_none() {
             self.target = 1.0;
             self.collapse_at = None;
             let dt = ctx.input(|i| i.stable_dt).min(0.05);
-            let k = 1.0 - (-15.0 * dt).exp();
+            let k = 1.0 - (-20.0 * dt).exp();
             self.expanded += (1.0 - self.expanded) * k;
             if (1.0 - self.expanded).abs() > 0.002 {
                 ctx.request_repaint();
@@ -2323,7 +2336,7 @@ if std::env::var_os("WINISLE_NO_LAYERED").is_none() {
             let t = ctx.input(|i| i.time);
             self.target = if (t % 4.0) < 2.0 { 1.0 } else { 0.0 };
             let dt = ctx.input(|i| i.stable_dt).min(0.05);
-            let k = 1.0 - (-15.0 * dt).exp();
+            let k = 1.0 - (-20.0 * dt).exp();
             self.expanded += (self.target - self.expanded) * k;
             if (self.target - self.expanded).abs() > 0.002 {
                 ctx.request_repaint();
@@ -2371,7 +2384,7 @@ if std::env::var_os("WINISLE_NO_LAYERED").is_none() {
             }
         }
         let dt = ctx.input(|i| i.stable_dt).min(0.05);
-        let k = 1.0 - (-15.0 * dt).exp();
+        let k = 1.0 - (-20.0 * dt).exp();
         self.expanded += (self.target - self.expanded) * k;
         if (self.expanded - self.target).abs() < 0.002 {
             self.expanded = self.target;
@@ -3154,6 +3167,30 @@ fn top_h_anchor(&self) -> i32 {
         }
     }
 
+    /// ?????????????????????? 300px ??????????/???
+    /// ????????????????????????????????
+    fn full_size(&self) -> egui::Vec2 {
+        let collapsed_h = H_COLLAPSED + TOP_OVERLAP + 2.0 * MARGIN;
+        let expanded_h = H_EXPANDED + 2.0 * MARGIN;
+        // 顶部停靠时不要在展开/收起的每一帧都改窗口高度：winit 每次 SetWindowPos 都会
+        // 触发一次 DWM/布局重算（实测单帧 13–20ms，正是“展开瞬间 CPU 飙一下”的来源）。
+        // 展开开始时一次性切到全高，收起结束时一次性切回小窗；中间内容自己按 e 缩放，
+        // 视觉上没有区别（多余区域本来全透明）。
+        let h = if matches!(
+            self.cfg.position,
+            DockPosition::TopCenter | DockPosition::TopLeft | DockPosition::TopRight
+        ) {
+            if self.target > 0.5 || self.expanded > 0.02 {
+                expanded_h
+            } else {
+                collapsed_h
+            }
+        } else {
+            collapsed_h + (expanded_h - collapsed_h) * self.expanded
+        };
+        egui::vec2(W_EXPANDED + 2.0 * MARGIN, h)
+    }
+
     fn pill_rect_e(&self, full: egui::Rect, e: f32) -> egui::Rect {
         let target = self.expanded_size();
         let cw = self.collapsed_w();
@@ -3242,15 +3279,16 @@ let (x, y) = match self.cfg.position {
     /// (W_EXPANDEDH_EXPANDED)?SetWindowRgn ?
     ///  origin ?
     fn layout_screen(&self) -> (egui::Rect, egui::Rect) {
-        let w = W_EXPANDED + 2.0 * MARGIN;
-        let h = H_EXPANDED + 2.0 * MARGIN;
+        let size = self.full_size();
+        let w = size.x;
+        let h = size.y;
         let cw = self.collapsed_w();
         //  0,0
         let mx = self.monitor_rect.min.x;
         let my = self.monitor_rect.min.y;
         let mw = self.monitor.x.max(1.0);
         let mh = self.monitor.y.max(1.0);
-        let full_size = egui::vec2(w, h);
+        let full_size = size;
         // /
 let bar_h = H_COLLAPSED + TOP_OVERLAP;
         let bh2 = bar_h * 0.5;
@@ -3297,7 +3335,7 @@ let origin = egui::pos2(origin.x, origin.y + self.intro_dy() + self.exit_dy());
         let (wl, wt, _wr, _wb) = platform::window_rect(hwnd);
         let local = egui::Rect::from_min_size(
             egui::pos2(0.0, 0.0),
-            egui::vec2(W_EXPANDED + 2.0 * MARGIN, H_EXPANDED + 2.0 * MARGIN),
+            self.full_size(),
         );
         let pill = self.pill_rect(local);
         let scr = egui::Rect::from_min_max(
@@ -3347,7 +3385,7 @@ let (wl_px, wt_px, _wr_px, _wb_px) = platform::window_rect(self.hwnd);
                     let win0 = egui::pos2(wl_px as f32 / ppp, wt_px as f32 / ppp);
                     let local_full = egui::Rect::from_min_size(
                         egui::pos2(0.0, 0.0),
-                        egui::vec2(W_EXPANDED + 2.0 * MARGIN, H_EXPANDED + 2.0 * MARGIN),
+                        self.full_size(),
                     );
                     let lp0 = self.pill_rect_e(local_full, self.expanded);
                     // drag_frac                    //  drag_frac 
@@ -3375,7 +3413,7 @@ let (wl_px, wt_px, _wr_px, _wb_px) = platform::window_rect(self.hwnd);
             //  snap             // 
             let local_full = egui::Rect::from_min_size(
                 egui::pos2(0.0, 0.0),
-                egui::vec2(W_EXPANDED + 2.0 * MARGIN, H_EXPANDED + 2.0 * MARGIN),
+                self.full_size(),
             );
             let lp_old = self.pill_rect_e(local_full, self.expanded);
             let (wl0, wt0, _wr0, _wb0) = platform::window_rect(self.hwnd);
@@ -3398,9 +3436,8 @@ let lp_new = self.pill_rect_e(local_full, self.expanded);
             // DPI egui   ppp  ppp 
             // DPI 变化时重新确保岛体样式
             platform::ensure_island_style(self.hwnd);
-            let win_w = W_EXPANDED + 2.0 * MARGIN;
-            let win_h = H_EXPANDED + 2.0 * MARGIN;
-            let placeholder = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(win_w, win_h));
+            let win = self.full_size();
+            let placeholder = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), win);
             //              //drag_frac            // drive_animation target=0            //             //  drag_frac
             let lp = self.pill_rect_e(placeholder, self.expanded);
             // 
@@ -3431,10 +3468,8 @@ let (vl, vt, vr, vb) = platform::virtual_screen_rect();
     /// 吸附到最近的边
     /// 上/下/左/右
 fn snap_to_nearest(&mut self, _cur: egui::Pos2, ppp: f32) {
-        let win_w = W_EXPANDED + 2.0 * MARGIN;
-        let win_h = H_EXPANDED + 2.0 * MARGIN;
         //  9        // GetWindowRect        //  cur-drag_off
-        let local = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(win_w, win_h));
+        let local = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), self.full_size());
         let lp = self.pill_rect_e(local, self.expanded);
         let (wl_px, wt_px, _wr_px, _wb_px) = platform::window_rect(self.hwnd);
         let wl = wl_px as f32 / ppp;
@@ -4004,6 +4039,8 @@ if self.hwnd == 0 {
         let am = (a as f32 * self.music_amt.clamp(0.0, 1.0)) as u8;
         let st = platform::local_time();
         let comps = self.active_comps();
+        let has_lyrics = comps.iter().any(|(id, w)| id == "lyrics" && *w > 0.5);
+        let has_spectrum = comps.iter().any(|(id, w)| id == "spectrum" && *w > 0.5);
         let clip_p = painter.with_clip_rect(pill);
         let painter: &egui::Painter = &clip_p;
         let cy = pill.center().y;
@@ -4142,8 +4179,10 @@ let (u0, v0, u1, v1) = self.face_content_uv(idx);
         }
         //   90
         // 提醒小红点已按需求移除（不再在收起胶囊右上角绘制红点）
-        if self.music_motion {
-            //  / /+  60fps            //  music_motion=false16ms60ms 16.7fps
+        // 只有歌词/频谱真正显示时才需要 60fps；收起态仅显示表情/时间/天气时
+        // 由各自组件声明 60ms/50ms/1s 的刷新间隔，避免整窗被音乐状态拖到 60fps。
+        let needs_60 = has_lyrics || has_spectrum;
+        if self.music_motion && needs_60 {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
         }
         if comps.iter().any(|(id, _)| id.as_str() == "weather") {
@@ -4181,9 +4220,10 @@ if self.music_motion {
             return;
         }
         // 水波频谱是持续动画：空闲时也有由 tt 驱动的 beat/shape 波形，
-        // 不能按静止内容降到 5fps。这里由模块自身声明“需要 60fps 刷新”，
-        // 中央调度据此保持 target_ms=16ms。
-        self.wave_active = true;
+        // 不能按静止内容降到 5fps。播放时由模块自身声明“需要 60fps 刷新”，
+        // 中央调度据此保持 target_ms=16ms；暂停时水波只做慢速呼吸，30fps 足够平滑，
+        // 避免“暂停页面也一直 60fps”白白烧 CPU。
+        self.wave_active = false;
         let zero_r = egui::CornerRadius { nw: 0, ne: 0, sw: 0, se: 0 };
         // 
 let over = 4.0f32;
@@ -4242,6 +4282,14 @@ let horizon = rect.top() + rect.height() * 0.60;
         let bw = (((x1 - x0) - gap * (n as f32 - 1.0)) / n as f32).max(1.0);
 
         let playing = self.is_playing();
+        if playing {
+            self.wave_active = true;
+        } else {
+            // 暂停时水波是慢速呼吸动画，33ms（约30fps）已足够平滑，不再强占60fps。
+            painter
+                .ctx()
+                .request_repaint_after(std::time::Duration::from_millis(33));
+        }
         // 每帧只取一次音频数据；不要在逐根柱子的循环里重复调用（每次都会复制 64 个频段）。
         let bands_now = if playing { Some(crate::audio_meter::bands()) } else { None };
         let kick_frame = if playing { crate::audio_meter::kick() } else { 0.0 };
@@ -4619,6 +4667,7 @@ fn draw_collapsed_weather(&mut self, painter: &egui::Painter, x: f32, _x1: f32, 
         artist_color: egui::Color32,
         t: f64,
         fade: bool,
+        bg: egui::Color32,
     ) {
         let mut job = egui::text::LayoutJob::default();
         job.wrap.max_rows = 1;
@@ -4646,18 +4695,48 @@ fn draw_collapsed_weather(&mut self, painter: &egui::Painter, x: f32, _x1: f32, 
         if tw <= rect.width() {
             painter.with_clip_rect(rect).galley(egui::pos2(rect.left(), y), galley, title_color);
         } else {
-            painter.ctx().request_repaint();
-            // 循环走马灯：文字 + 固定间隔为一个周期，首尾衔接。
+            // 走马灯只需要 60fps，不能 request_repaint()（那会立即排下一帧，
+            // 实测标题超长时把整页跑到 350~450fps，单核占用超过 100%）。
+            painter.ctx().request_repaint_after(std::time::Duration::from_millis(16));
             let gap = 48.0f32;
             let period = tw + gap;
             let off = ((t * 28.0) as f32) % period;
             let fw = (rect.width() * 0.18).clamp(18.0, 42.0);
+            // 边缘淡出用「文字只画一次 + 两片渐隐遮罩」实现。
+            // 旧写法按 8/20 条裁剪带反复重画整段文字，长歌名时一帧要画几十份文本，
+            // 实测单核占用会多出 20% 以上；这里改成每侧一片渐变 mesh，视觉一致但成本极低。
+            let bg_opaque = egui::Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), 255);
+            let bg_clear = egui::Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), 0);
+            let mut push_quad = |m: &mut egui::Mesh, x0: f32, x1: f32, c0: egui::Color32, c1: egui::Color32| {
+                if x1 <= x0 { return; }
+                let i0 = m.vertices.len() as u32;
+                m.vertices.push(egui::epaint::Vertex { pos: egui::pos2(x0, rect.top()), uv: egui::epaint::WHITE_UV, color: c0 });
+                m.vertices.push(egui::epaint::Vertex { pos: egui::pos2(x1, rect.top()), uv: egui::epaint::WHITE_UV, color: c1 });
+                m.vertices.push(egui::epaint::Vertex { pos: egui::pos2(x1, rect.bottom()), uv: egui::epaint::WHITE_UV, color: c1 });
+                m.vertices.push(egui::epaint::Vertex { pos: egui::pos2(x0, rect.bottom()), uv: egui::epaint::WHITE_UV, color: c0 });
+                m.indices.extend_from_slice(&[i0, i0 + 1, i0 + 2, i0, i0 + 2, i0 + 3]);
+            };
             for k in 0..2 {
                 let x = rect.left() - off + k as f32 * period;
                 if x >= rect.right() || x + tw <= rect.left() {
                     continue;
                 }
-                self.galley_left_fade(painter, rect, egui::pos2(x, y), &galley, title_color, fw, fade, fade);
+                let cp = painter.with_clip_rect(rect);
+                cp.galley(egui::pos2(x, y), galley.clone(), title_color);
+                if fade {
+                    let mut m = egui::Mesh::default();
+                    let lx1 = (rect.left() + fw).min(rect.right());
+                    if lx1 > rect.left() {
+                        push_quad(&mut m, rect.left(), lx1, bg_opaque, bg_clear);
+                    }
+                    let rx0 = (rect.right() - fw).max(rect.left());
+                    if rect.right() > rx0 {
+                        push_quad(&mut m, rx0, rect.right(), bg_clear, bg_opaque);
+                    }
+                    if !m.vertices.is_empty() {
+                        cp.add(egui::Shape::mesh(m));
+                    }
+                }
             }
         }
     }
@@ -4681,7 +4760,8 @@ fn draw_collapsed_weather(&mut self, painter: &egui::Painter, x: f32, _x1: f32, 
             painter.galley(egui::pos2(lx, y), galley, color);
         } else {
             // 循环走马灯：一段文字 + 固定间隔为一个周期。
-            painter.ctx().request_repaint();
+            // 同样按 60fps 节流，避免走马灯把整页拖到无上限帧率。
+            painter.ctx().request_repaint_after(std::time::Duration::from_millis(16));
             let gap = 48.0f32;
             let period = tw + gap;
             let off = ((t * 28.0) as f32) % period;
@@ -4722,7 +4802,9 @@ fn draw_collapsed_weather(&mut self, painter: &egui::Painter, x: f32, _x1: f32, 
         if crisp.width() > 0.5 {
             painter.with_clip_rect(crisp).galley(pos, galley.clone(), color);
         }
-        let bands = 20usize;
+        // 20 段在 42px 内只差 2px，肉眼几乎看不出；但每段都要重画一整份
+        // galley，超长歌名走马灯会因此每帧画几十份文本。8 段即可保持平滑。
+        let bands = 8usize;
         // alpha 0 
 if fade_left {
             let bw = fw / bands as f32;
@@ -5126,11 +5208,11 @@ let need_rebuild = match &self.fallback_cover_tex {
             draw_tex_rotated(painter, tex.id(), tt_rect, pivot, delta, a);
         }
 
-        // / /  10px ?3px 7px
-        //   /  / -10px       //
         let head_dx = -7.0f32;
         let tt_right_ref = tt_rect.right() - disc_dx;
         let tx = tt_right_ref + 18.0 + head_dx;
+        // / /  10px ?3px 7px
+        //   /  / -10px       //
         let title = if self.music.title.is_empty() { "未播放曲目".to_string() } else { self.music.title.clone() };
         let artist = self.music.artist.clone();
         let avail = (cx1 - tx).max(40.0);
@@ -5170,6 +5252,7 @@ let need_rebuild = match &self.fallback_cover_tex {
                 dim,
                 t,
                 self.cfg.edge_fade,
+                egui::Color32::from_rgba_unmultiplied(self.cfg.bg[0], self.cfg.bg[1], self.cfg.bg[2], 255),
             );
         }
 
@@ -10875,6 +10958,14 @@ static T0: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
             self.music_lost_since = None;
         }
         self.music_was_present = music_present;
+        // 音乐页（或岛收起时仍显示迷你歌词/频谱）之外，不再驱动音频采集与频谱计算。
+        let music_visible = self.expanded < 0.99
+            || (self.active == Module::Music && !self.show_settings);
+        // 音频环回 + FFT 只服务于「音乐页展开态的频谱/水波」。
+        // 收起态的迷你频谱是纯正弦动画（不读音频），因此收起时完全不必采集声音——
+        // 此前只要 music_visible 就开采集，收起态即使没有频谱也一直做 FFT。
+        let spectrum_visible =
+            self.expanded >= 0.99 && self.active == Module::Music && !self.show_settings && self.cfg.spectrum;
         {
             let dt = ctx.input(|i| i.stable_dt).min(0.05);
             let target_amt = if music_present { 1.0f32 } else { 0.0 };
@@ -10893,7 +10984,7 @@ static T0: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
             // 告知音频采集线程「当前是否应有声音」：用于识别环回采集在长时间静音后不再吐包的卡死
             // 并自愈重建（见 audio_meter::set_expected_playing）。真正暂停时 is_playing=false，
             // 不会触发重建，保持空闲省电。
-            crate::audio_meter::set_expected_playing(music_present && self.is_playing());
+            crate::audio_meter::set_expected_playing(music_present && self.is_playing() && spectrum_visible);
             // 
 if std::env::var("WINISLE_FACE").is_ok() {
                 self.music_amt = 0.0;
@@ -10955,7 +11046,9 @@ if !music_present && self.music_amt < 0.02 {
         if is_netease_ctx && !smtc_timeline_ok && self.player_running_cached && self.netease_at.elapsed() >= Duration::from_millis(450) {
             self.netease_at = Instant::now();
             let _ne_t = std::time::Instant::now();
-            let _ne_res = platform::netease_pos_dur().or_else(platform::netease_posdur_cached);
+            // 优先读后台 reader 线程缓存（无阻塞）；缓存暂缺时才在主线程兜底直读内存。
+            // 直读需要枚举进程/OpenProcess/ReadProcessMemory，实测单次约 16ms，不能每 450ms 卡 UI 线程。
+            let _ne_res = platform::netease_posdur_cached().or_else(platform::netease_pos_dur);
             self.perf_netease_ms = _ne_t.elapsed().as_secs_f32() * 1000.0;
             // (seek)
             // seek /            // 
@@ -11028,9 +11121,12 @@ self.spos = p;
 if self.app_is_soda() {
             // 拿到真实媒体时钟后轮询更快（160ms），拖动进度条/跳转后能迅速校准；
             // 回退到 DOM 进度时仍用 400ms，避免无谓的 CDP 往返。
-            let poll_ms = if self.soda_precise { 160 } else { 400 };
+            let poll_ms = if let Ok(v) = std::env::var("WINISLE_SODA_POLL_MS") {
+                            v.parse::<u64>().unwrap_or(400).clamp(160, 5000)
+                        } else if self.soda_precise { 160 } else { 400 };
             if self.soda_pos_at.elapsed() >= Duration::from_millis(poll_ms)
                 && self.soda_prog_rx.is_none()
+                && music_visible
                 && std::env::var_os("WINISLE_NOSODAPROG").is_none()
             {
                 self.soda_pos_at = Instant::now();
@@ -11637,6 +11733,9 @@ if self.cloaked {
         }
 
         let _pf_t_pre = std::time::Instant::now();
+        // 本帧是否真的画了水波频谱由绘制阶段重新置位；避免从音乐页切到其它页后
+        // wave_active 残留为 true，导致非音乐页也一直按 60fps 重绘。
+        self.wave_active = false;
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ctx, |ui| self.draw(ui));
@@ -11653,31 +11752,73 @@ if !self.intro_done {
             }
         }
 
-        //  120fps 10fps        //
-        let pointer_active = ctx.input(|i| i.pointer.has_pointer() || i.pointer.any_down());
+        // 只有指针真正移动或滚动时才需要升到 60fps；仅“按住不动/停在岛内”不应持续高帧率。
+        // 拖动由 b_drag 单独负责，不会因为去掉 any_down 而掉帧。
+        let pointer_active = ctx.input(|i| {
+            i.pointer.is_moving() || i.raw_scroll_delta != egui::Vec2::ZERO
+        });
         //         // expanded>0.01 60fps        // allow idle  CPU 600ms <0.6s
-        let busy = !self.intro_done
-            || self.cloaked
-            || self.exit_start.is_some()
-            || self.intro_dy() != 0.0
-            || (self.cb_anim > 0.002 && self.cb_anim < 0.998)
-            || (self.expanded - self.target).abs() > 0.002
-            || self.music_motion
-            || (self.expanded > 0.99 && self.cfg.water_spectrum && self.wave_active)
-            || self.dragging
-            || self.settle.is_some()
-            || self.upd_ver.is_some()
-            || self.upd_checking
-            || self.upd_busy
+        let b_intro = !self.intro_done;
+        let b_cloak = self.cloaked;
+        let b_exit = self.exit_start.is_some();
+        let b_intro_dy = self.intro_dy() != 0.0;
+        let b_cb = self.cb_anim > 0.002 && self.cb_anim < 0.998;
+        let b_expand = (self.expanded - self.target).abs() > 0.002;
+        // 收起态只有「歌词 / 频谱」需要 60fps；只显示表情、时间、天气时
+        // 由各自模块声明更长的刷新间隔（60ms/50ms/1s），不要再被音乐状态拖到 60fps。
+        let collapsed_fast_music = self.expanded < 0.99
+            && self.active_comps().iter().any(|(id, w)| {
+                (id == "lyrics" || id == "spectrum")
+                    && (*w > 0.5 || self.music_amt.clamp(0.0, 1.0) > 0.002)
+            });
+        let b_music = self.music_motion
+            && !self.show_settings
+            && ((self.expanded >= 0.99 && self.active == Module::Music)
+                || collapsed_fast_music);
+        let b_wave = self.expanded > 0.99 && self.cfg.water_spectrum && self.wave_active;
+        let b_drag = self.dragging || self.settle.is_some();
+        let b_upd = self.upd_ver.is_some() || self.upd_checking || self.upd_busy;
+        let busy = b_intro
+            || b_cloak
+            || b_exit
+            || b_intro_dy
+            || b_cb
+            || b_expand
+            || b_music
+            || b_wave
+            || b_drag
+            || b_upd
             || pointer_active;
         if busy {
             self.last_busy = Instant::now();
         }
-        let animating = (busy || self.last_busy.elapsed() < Duration::from_millis(600))
+        // 过渡/交互结束后只保留 80ms 的 60fps 尾巴：动画本身已由 busy 覆盖，
+        // 过长尾巴只会在结束后继续空转 60fps，表现为“操作一下 CPU 飙高”。
+        let animating = (busy || self.last_busy.elapsed() < Duration::from_millis(80))
             && std::env::var_os("WINISLE_IDLE").is_none();
         // 16ms 60fps0fps00ms 5fps       //  8ms 125fps+  1 CPU  60fps 
-let target_ms: u64 = if animating { 16 } else { 200 };
+        // 静止时不再固定 1fps：左栏时钟只精确到分钟，直接睡到下一个整分再醒，
+        // 这样纯静态页面（待办/生活/便签等）在两次分钟变化之间几乎不发帧。
+        // 有动画/交互时仍按 16ms 跑满；天气图标、提醒等动态模块会自行 request_repaint_after。
+        let target_ms: u64 = if animating {
+            16
+        } else {
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            (60_000 - (now_ms % 60_000)).clamp(20, 60_000)
+        };
         if std::env::var_os("WINISLE_PERF").is_some() {
+            let _pd = ctx.input(|i| (i.pointer.is_moving(), i.pointer.any_down(), i.pointer.delta(), i.raw_scroll_delta));
+            if self.frame_last.elapsed().as_millis() >= 900 {
+                use std::io::Write as _;
+                if let Ok(mut fh) = std::fs::OpenOptions::new().create(true).append(true).open(crate::paths::file("perf.log")) {
+                    let _ = writeln!(fh, "BUSY intro={} cloak={} exit={} intrody={} cb={:.3} expand={} music={} wave={} drag={} upd={} ptr={} moving={} down={} delta={:.1},{:.1} scroll={:.1},{:.1}",
+                        b_intro,b_cloak,b_exit,b_intro_dy,self.cb_anim,b_expand,b_music,b_wave,b_drag,b_upd,pointer_active,_pd.0,_pd.1,_pd.2.x,_pd.2.y,_pd.3.x,_pd.3.y);
+                }
+            }
+
             let el = _pf_t0.elapsed().as_secs_f32() * 1000.0;
             let (dt, udt) = ctx.input(|i| (i.stable_dt, i.unstable_dt));
             if el > 12.0 || dt > 0.020 {
@@ -11747,8 +11888,9 @@ let target_ms: u64 = if animating { 16 } else { 200 };
                         .collect();
                     let _ = writeln!(
                         fh,
-                        "FPS={} interval={:.1}ms work={:.1}ms animating={} exp={:.3} amt={:.3} playing={} causes={:?}",
-                        fr, _diag_interval_ms, _diag_work_ms, animating, self.expanded, self.music_amt, self.music.playing, causes
+                        "FPS={} interval={:.1}ms work={:.1}ms animating={} exp={:.3} amt={:.3} playing={} busy=[intro={} cloak={} exit={} intrody={} cb={:.3} expand={} music={} wave={} drag={} upd={}] ptr={} causes={:?}",
+                        fr, _diag_interval_ms, _diag_work_ms, animating, self.expanded, self.music_amt, self.music.playing,
+                        b_intro,b_cloak,b_exit,b_intro_dy,self.cb_anim,b_expand,b_music,b_wave,b_drag,b_upd,pointer_active,causes
                     );
                 }
             }
@@ -12384,6 +12526,13 @@ fn draw_nav_icon(painter: &egui::Painter, kind: u8, c: egui::Pos2, size: f32, co
 fn install_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     let load = |fonts: &mut egui::FontDefinitions, key: &str, path: &str| -> bool {
+        // 优先用只读内存映射：字体字节常驻但不计入私有堆，能明显降低进程内存。
+        if let Some(bytes) = crate::platform::map_font_file(path) {
+            fonts
+                .font_data
+                .insert(key.to_owned(), egui::FontData::from_static(bytes).into());
+            return true;
+        }
         match std::fs::read(path) {
             Ok(bytes) => {
                 fonts
@@ -12396,24 +12545,17 @@ fn install_fonts(ctx: &egui::Context) {
     };
     let has_segoe = load(&mut fonts, "segoe", r"C:\Windows\Fonts\segoeui.ttf");
     load(&mut fonts, "segoeb", r"C:\Windows\Fonts\segoeuib.ttf");
-    load(&mut fonts, "deng", r"C:\Windows\Fonts\Deng.ttf");
     load(&mut fonts, "sym", r"C:\Windows\Fonts\seguisym.ttf");
     let has_mdl2 = load(&mut fonts, "mdl2", r"C:\Windows\Fonts\segmdl2.ttf");
-    // Hangul(Deng)/Segoe UI 
-    //  Windows  malgun.ttfdeng deng
-    let has_malgun = load(&mut fonts, "malgun", r"C:\Windows\Fonts\malgun.ttf");
-    //  ANUFLY /Segoe UI/Malgun 
-    // Windows  himalaya.ttfMicrosoft Himalaya
-let has_himalaya = load(&mut fonts, "himalaya", r"C:\Windows\Fonts\himalaya.ttf");
     // Microsoft YaHei?.ttc index 0**?*?
     // App  Segoe UI
     let has_msyh = load(&mut fonts, "msyh", r"C:\Windows\Fonts\msyh.ttc");
     let has_msyhbd = load(&mut fonts, "msyhbd", r"C:\Windows\Fonts\msyhbd.ttc");
 
     // 中文字体：Windows 10/11 自带微软雅黑（msyh/msyhbd），直接加载系统字体。
-    // 原先还内嵌了整套 Noto Sans SC / Noto Sans SC Bold（合计约 16MB），
-    // 但仅在系统缺少 msyh 时才会用到，属于白白增大安装包体积；这里不再内嵌，
-    // 缺少 msyh 的极端环境退回 Segoe UI（仅影响中文显示，不会崩溃）。
+    // 不再加载 Deng.ttf / malgun.ttf / himalaya.ttf：中文由 msyh 覆盖，
+    // 拉丁由 Segoe UI 覆盖，符号由 seguisym 覆盖；这三个大字体合计约 29MB，
+    // 却几乎用不到，白白抬高进程内存（Deng.ttf 15.6MB、malgun.ttf 12.8MB）。
     let cjk = if has_msyh { "msyh" } else { "segoe" };
     let cjk_bold = if has_msyhbd { "msyhbd" } else { "segoeb" };
 
@@ -12424,34 +12566,14 @@ let has_himalaya = load(&mut fonts, "himalaya", r"C:\Windows\Fonts\himalaya.ttf"
         // 在 Segoe UI 之后插入中文字体
         list.insert(
             if has_segoe { 1 } else { 0 }, cjk.to_owned());
-        list.push("deng".to_owned());
         list.push("sym".to_owned());
-        if has_malgun {
-            list.push("malgun".to_owned());
-        }
-        if has_himalaya {
-            list.push("himalaya".to_owned());
-        }
     }
     if let Some(list) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
         list.push(cjk.to_owned());
-        list.push("deng".to_owned());
         list.push("sym".to_owned());
-        if has_malgun {
-            list.push("malgun".to_owned());
-        }
-        if has_himalaya {
-            list.push("himalaya".to_owned());
-        }
     }
-    // 粗体回退列表：Segoe UI Bold → 中文粗体 → 等线
-let mut bold_list = vec!["segoeb".to_owned(), cjk_bold.to_owned(), "deng".to_owned()];
-    if has_malgun {
-        bold_list.push("malgun".to_owned());
-    }
-    if has_himalaya {
-        bold_list.push("himalaya".to_owned());
-    }
+    // 粗体回退列表：Segoe UI Bold → 中文粗体
+    let bold_list = vec!["segoeb".to_owned(), cjk_bold.to_owned()];
     fonts.families.insert(egui::FontFamily::Name(Arc::from("bold")), bold_list);
     if has_mdl2 {
         fonts.families.insert(

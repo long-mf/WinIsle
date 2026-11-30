@@ -192,25 +192,77 @@ pub struct SodaLyric {
     pub cover: String,
 }
 
+static EVAL_CONN: std::sync::Mutex<Option<(String, TcpStream)>> = std::sync::Mutex::new(None);
+static WS_URL_CACHE: std::sync::Mutex<Option<(std::time::Instant, String)>> =
+    std::sync::Mutex::new(None);
+
+fn page_ws_url_cached() -> Option<String> {
+    if let Ok(g) = WS_URL_CACHE.lock() {
+        if let Some((at, url)) = g.as_ref() {
+            if at.elapsed() < Duration::from_secs(2) {
+                return Some(url.clone());
+            }
+        }
+    }
+    let url = page_ws_url()?;
+    if let Ok(mut g) = WS_URL_CACHE.lock() {
+        *g = Some((std::time::Instant::now(), url.clone()));
+    }
+    Some(url)
+}
+
 fn evaluate(expr: &str) -> Option<serde_json::Value> {
-    let wsurl = page_ws_url()?;
-    let mut s = ws_connect(&wsurl)?;
+    let wsurl = page_ws_url_cached()?;
+    let mut g = EVAL_CONN.lock().ok()?;
+    let need_reconnect = match g.as_ref() {
+        Some((u, _)) => u != &wsurl,
+        None => true,
+    };
+    if need_reconnect {
+        *g = None;
+        *g = Some((wsurl.clone(), ws_connect(&wsurl)?));
+    }
     let msg = serde_json::json!({
         "id": 1,
         "method": "Runtime.evaluate",
         "params": { "expression": expr, "returnByValue": true, "awaitPromise": true }
     });
-    ws_send_text(&mut s, &msg.to_string())?;
-    // 读到 id=1 的响应
-    for _ in 0..32 {
-        let txt = ws_read_text(&mut s)?;
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&txt) {
-            if v.get("id").and_then(|x| x.as_i64()) == Some(1) {
-                return Some(v);
+    let mut reset = false;
+    let out = {
+        let entry = g.as_mut()?;
+        let s = &mut entry.1;
+        if ws_send_text(s, &msg.to_string()).is_none() {
+            reset = true;
+            None
+        } else {
+            let mut out = None;
+            // 读到 id=1 的响应；期间可能夹杂 console 事件帧，跳过即可。
+            for _ in 0..32 {
+                match ws_read_text(s) {
+                    Some(txt) => {
+                        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&txt) {
+                            if v.get("id").and_then(|x| x.as_i64()) == Some(1) {
+                                out = Some(v);
+                                break;
+                            }
+                        }
+                    }
+                    None => {
+                        reset = true;
+                        break;
+                    }
+                }
             }
+            out
+        }
+    };
+    if reset {
+        *g = None;
+        if let Ok(mut c) = WS_URL_CACHE.lock() {
+            *c = None;
         }
     }
-    None
+    out
 }
 
 /// 汽水真实播放时钟：直接读取页面里游离的 <video>/<audio> 元素的 currentTime。
@@ -435,6 +487,12 @@ pub fn fetch_media_clock(hint_pos: f64, hint_dur: f64, alt_dur: f64) -> Option<S
         }
     }
 
+    // 默认绝不做 Runtime.queryObjects 全量扫描：汽水进程有 500+ 个 HTMLMediaElement，
+    // 单次 queryObjects 会在汽水渲染主线程里阻塞约 5 秒，期间客户端的播放/上一首/下一首
+    // 全部点不动。只有显式设置 WINISLE_SODA_FULLSCAN=1 做诊断时才允许走全量扫描。
+    if std::env::var_os("WINISLE_SODA_FULLSCAN").is_none() {
+        return None;
+    }
     let wsurl = page_ws_url()?;
     let mut s = ws_connect(&wsurl)?;
     // queryObjects 在对象多时需要数秒（实测 ~6.6s）才能返回，默认 2.5s 读超时会误判失败。
@@ -652,66 +710,59 @@ pub struct SodaTrialMeta {
 /// 读取汽水当前曲目的完整时长和试听片段元数据（`preview` / `audition_info`）。
 /// 只在播放页的 LyricsView 上能拿到完整 track，其它页面返回 None；调用方可沿用上一份值。
 pub fn fetch_trial_meta() -> Option<SodaTrialMeta> {
-    let expr = r#"(()=>{
-      const el=document.querySelector('#app'); const app=el&&el.__vue_app__;
-      if(!app) return {ok:false};
-      const root=app._container&&app._container._vnode;
-      const seen=new Set(); let best=null;
-      const hasClip=(x)=>!!(x&&((x.duration&&x.duration>0)||(x.duration_ms&&x.duration_ms>0)||(x.start&&x.start>0)||(x.start_time_ms&&x.start_time_ms>0)));
-      (function walk(v,d){
-        if(!v||d>600||seen.has(v))return; seen.add(v);
-        const c=v.component;
-        if(c){
-          let tr=null;
-          try{tr=(c.props&&c.props.track)||null;}catch(e){}
-          if(!tr){try{tr=(c.props&&c.props.playable)||null;}catch(e){}}
-          if(tr&&typeof tr==='object'&&typeof tr.duration==='number'&&tr.duration>0){
-            if(!best||hasClip(tr.audition_info)||hasClip(tr.preview)) best=tr;
-          }
-          walk(c.subTree,d+1);
+    // 每 160/400ms 轮询都会调用；只读底部播放条 DOM 足够判断“完整时长/试听区间”，
+    // 不再深遍历 Vue vnode（歌单页/播放页的 vnode 都很大，深遍历会卡住汽水渲染线程）。
+    // 再加 600ms 缓存，减少 CDP 往返。
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<(std::time::Instant, Option<SodaTrialMeta>)>>> =
+        std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    if let Ok(g) = cache.lock() {
+        if let Some((t, v)) = g.as_ref() {
+            if t.elapsed() < std::time::Duration::from_millis(600) {
+                return v.clone();
+            }
         }
-        const ch=v.children;
-        if(Array.isArray(ch))ch.forEach(x=>walk(x,d+1)); else if(ch&&typeof ch==='object')walk(ch,d+1);
-        if(v.suspense)walk(v.suspense.activeBranch,d+1);
-      })(root,0);
-      // 底部播放条 DOM 在“试听片段”时会把滑块填充改成 [片段起点..当前位置]：
-      // .slider-fill 的 left=片段起点，.slider-partial-track 的 left/width 标出可试听区间。
+    }
+    let expr = r#"(()=>{
       const bp=document.querySelector('.bottom-player');
+      if(!bp) return {ok:false,why:'nobp'};
+      const ind=bp.querySelector('.indicator')||bp.querySelector('.slider-tip');
       let domFull=0;
-      const ind=bp&&(bp.querySelector('.indicator')||bp.querySelector('.slider-tip'));
       if(ind){const m=(ind.textContent||'').match(/(\d+):(\d+)\s*\/\s*(\d+):(\d+)/); if(m){domFull=(+m[3])*60+(+m[4]);}}
+      if(!(domFull>1)) return {ok:false,why:'nodur'};
       const num=(el,key)=>{if(!el)return -1;const st=el.getAttribute('style')||'';const m=st.match(new RegExp(key+':\\s*([\\d.]+)%'));return m?parseFloat(m[1]):-1;};
-      const fillLeft=num(bp&&bp.querySelector('.slider-fill'),'left');
-      const part=bp&&bp.querySelector('.slider-partial-track');
+      const fillLeft=num(bp.querySelector('.slider-fill'),'left');
+      const part=bp.querySelector('.slider-partial-track');
       const partWidth=num(part,'width');
-      const active = domFull>1 && partWidth>0.1 && partWidth<99.5;
-      if(!best && !active) return {ok:false};
-      const tr=best||{}, pf=tr.preview||{}, ai=tr.audition_info||{};
-      // 只有底部播放条真的画出“试听区间”时才按试听处理。普通完整歌曲的
-      // track 对象也可能带 audition_info/preview（汽水给每首歌都塞了 30 秒
-      // 试听元数据），过去误把它当成试听会让媒体时钟拿 30s 去匹配整曲元素，
-      // 结果其他歌进度一直闪、暂停播放都不对。
-      let start=0, clip=0;
-      if(active){ start=fillLeft/100*domFull; clip=partWidth/100*domFull; }
-      const full = domFull>1 ? domFull : (tr.duration||0)/1000;
-      return {ok:true,name:active?'':(tr.name||''),full:full,start:start,clip:clip,limited:active||!!tr.limited_free_info};
+      const active = partWidth>0.1 && partWidth<99.5;
+      const start = active ? Math.max(0.0, fillLeft/100*domFull) : 0;
+      const clip = active ? partWidth/100*domFull : 0;
+      let name='';
+      try{ const t=bp.querySelector('.track .title'); if(t) name=(t.textContent||'').trim(); }catch(e){}
+      return {ok:true,name:name,full:domFull,start:start,clip:clip,limited:active};
     })()"#;
-    let v = evaluate(expr)?;
-    let o = v.get("result")?.get("result")?.get("value")?;
-    if o.get("ok").and_then(|x| x.as_bool()) != Some(true) {
-        return None;
+    let parsed = (|| {
+        let v = evaluate(expr)?;
+        let o = v.get("result")?.get("result")?.get("value")?;
+        if o.get("ok").and_then(|x| x.as_bool()) != Some(true) {
+            return None;
+        }
+        let full = o.get("full").and_then(|x| x.as_f64()).unwrap_or(0.0);
+        if full <= 1.0 {
+            return None;
+        }
+        Some(SodaTrialMeta {
+            track_name: o.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+            full_duration: full,
+            clip_start: o.get("start").and_then(|x| x.as_f64()).unwrap_or(0.0).max(0.0),
+            clip_duration: o.get("clip").and_then(|x| x.as_f64()).unwrap_or(0.0).max(0.0),
+            limited_free: o.get("limited").and_then(|x| x.as_bool()).unwrap_or(false),
+        })
+    })();
+    if let Ok(mut g) = cache.lock() {
+        *g = Some((std::time::Instant::now(), parsed.clone()));
     }
-    let full = o.get("full").and_then(|x| x.as_f64()).unwrap_or(0.0);
-    if full <= 1.0 {
-        return None;
-    }
-    Some(SodaTrialMeta {
-        track_name: o.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string(),
-        full_duration: full,
-        clip_start: o.get("start").and_then(|x| x.as_f64()).unwrap_or(0.0).max(0.0),
-        clip_duration: o.get("clip").and_then(|x| x.as_f64()).unwrap_or(0.0).max(0.0),
-        limited_free: o.get("limited").and_then(|x| x.as_bool()).unwrap_or(false),
-    })
+    parsed
 }
 
 /// 只读底部播放条的「播放态 + 实时进度」，不要求有歌名（歌单/场景页底部条常无标题）。
