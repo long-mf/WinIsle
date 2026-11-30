@@ -1,17 +1,17 @@
 {
-  "version": "0.1.69",
-  "notes": "WinIsle v0.1.69：大幅降低内存占用（字体改为只读内存映射，私有内存约 215MB→80MB）；音乐页 CPU 优化（长标题走马灯与 CDP 连接复用）；修复汽水客户端播放卡顿；各模块空闲 CPU 优化。",
+  "version": "0.1.70",
+  "notes": "WinIsle v0.1.70：修复韩文/多语言歌词显示为方块的问题（恢复 Malgun Gothic 字体，内存映射加载，内存占用仍约 70MB）。",
   "setup": {
-    "name": "WinIsle-Setup-0.1.69.exe",
-    "url": "download/WinIsle-Setup-0.1.69.exe",
-    "size": 6120970,
-    "sha256": "52d9f0e58620b81d23d465f1bb78516544e8086d71c52a4b65b8938e7a49710c"
+    "name": "WinIsle-Setup-0.1.70.exe",
+    "url": "download/WinIsle-Setup-0.1.70.exe",
+    "size": 6120918,
+    "sha256": "d629c65d33bb7730c0787920fe63219783fc846c14dcbb5dcb1e03935656d80b"
   },
   "portable": {
-    "name": "WinIsle-0.1.69-portable.zip",
-    "url": "download/WinIsle-0.1.69-portable.zip",
-    "size": 5396601,
-    "sha256": "0b5bc43ac56ce53b5b2d9b393ca6854459541aa6c82116e6ce94050bb81876e5"
+    "name": "WinIsle-0.1.70-portable.zip",
+    "url": "download/WinIsle-0.1.70-portable.zip",
+    "size": 5396810,
+    "sha256": "fbf83a9ae9c083b047deea6a59852e943c29f0058722332cb1488174e38a6a32"
   },
   "pub_date": "2026-11-30"
 }

@@ -12551,11 +12551,12 @@ fn install_fonts(ctx: &egui::Context) {
     // App  Segoe UI
     let has_msyh = load(&mut fonts, "msyh", r"C:\Windows\Fonts\msyh.ttc");
     let has_msyhbd = load(&mut fonts, "msyhbd", r"C:\Windows\Fonts\msyhbd.ttc");
+    // 韩文歌词/歌名需要 Malgun Gothic；内存映射加载，不占私有堆。
+    let has_malgun = load(&mut fonts, "malgun", r"C:\Windows\Fonts\malgun.ttf");
+    let has_malgunbd = load(&mut fonts, "malgunbd", r"C:\Windows\Fonts\malgunbd.ttf");
 
     // 中文字体：Windows 10/11 自带微软雅黑（msyh/msyhbd），直接加载系统字体。
-    // 不再加载 Deng.ttf / malgun.ttf / himalaya.ttf：中文由 msyh 覆盖，
-    // 拉丁由 Segoe UI 覆盖，符号由 seguisym 覆盖；这三个大字体合计约 29MB，
-    // 却几乎用不到，白白抬高进程内存（Deng.ttf 15.6MB、malgun.ttf 12.8MB）。
+    // Deng（等线，与雅黑重复）和 himalaya（藏文）不加载；韩文用 malgun 兜底。
     let cjk = if has_msyh { "msyh" } else { "segoe" };
     let cjk_bold = if has_msyhbd { "msyhbd" } else { "segoeb" };
 
@@ -12566,14 +12567,23 @@ fn install_fonts(ctx: &egui::Context) {
         // 在 Segoe UI 之后插入中文字体
         list.insert(
             if has_segoe { 1 } else { 0 }, cjk.to_owned());
+        if has_malgun {
+            list.push("malgun".to_owned());
+        }
         list.push("sym".to_owned());
     }
     if let Some(list) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
         list.push(cjk.to_owned());
+        if has_malgun {
+            list.push("malgun".to_owned());
+        }
         list.push("sym".to_owned());
     }
-    // 粗体回退列表：Segoe UI Bold → 中文粗体
-    let bold_list = vec!["segoeb".to_owned(), cjk_bold.to_owned()];
+    // 粗体回退列表：Segoe UI Bold → 中文粗体 → 韩文粗体
+    let mut bold_list = vec!["segoeb".to_owned(), cjk_bold.to_owned()];
+    if has_malgunbd {
+        bold_list.push("malgunbd".to_owned());
+    }
     fonts.families.insert(egui::FontFamily::Name(Arc::from("bold")), bold_list);
     if has_mdl2 {
         fonts.families.insert(
