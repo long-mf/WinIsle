@@ -244,10 +244,6 @@ unsafe fn bands_loop() {
         // 每轮把所有可用包全部排空再睡：环回在 shared 模式下以很小的时间片供包，若每轮只取一包就 sleep，
         // 包会越积越多 → 频谱相对声音越来越滞后（“反应延迟 / 对不上鼓点”）。排空后延迟≈一个引擎周期。
         let mut last_t = std::time::Instant::now();
-        // FFT 节流：采集包约 10ms 一个，但频谱/水波最终按屏幕 60fps 消费，
-        // 没必要每个包都做一次 FFT（原约 100 次/秒）。限制到最多 60 次/秒，
-        // 在完全不改变 60fps 视觉的前提下省掉约 40% 的 FFT 计算。
-        let mut last_fft = std::time::Instant::now() - std::time::Duration::from_secs(1);
         loop {
             // 界面当前不需要频谱（音乐页不可见 / 岛收起且不显示频谱 / 已暂停）时，
             // 直接停掉环回采集并静默等待，避免后台持续收包 + FFT 白耗 CPU。
@@ -351,13 +347,7 @@ unsafe fn bands_loop() {
                 mono.drain(0..drop);
             }
 
-            let fft_due = now.duration_since(last_fft).as_secs_f32() >= 0.016;
-            if got_any && mono.len() >= NFFT && fft_due {
-                let fft_dt = now
-                    .duration_since(last_fft)
-                    .as_secs_f32()
-                    .clamp(0.001, 0.10);
-                last_fft = now;
+            if got_any && mono.len() >= NFFT {
                 let mut re = [0f32; NFFT];
                 let mut im = [0f32; NFFT];
                 let start = mono.len() - NFFT;
@@ -366,9 +356,9 @@ unsafe fn bands_loop() {
                 }
                 fft(&mut re, &mut im);
                 // 时间常数化的平滑（与帧率无关，避免改了采集节奏后手感漂移）
-                let a_up = 1.0 - (-fft_dt / 0.02_f32).exp();
-                let a_dn = 1.0 - (-fft_dt / 0.12_f32).exp();
-                let a_avg = 1.0 - (-fft_dt / 0.50_f32).exp();
+                let a_up = 1.0 - (-dt / 0.02_f32).exp();
+                let a_dn = 1.0 - (-dt / 0.12_f32).exp();
+                let a_avg = 1.0 - (-dt / 0.50_f32).exp();
                 let mut lowmax = 0f32;
                 for b in 0..NBANDS {
                     let mut sum = 0f32;

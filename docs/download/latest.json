@@ -1,17 +1,17 @@
 {
   "version": "0.1.70",
-  "notes": "WinIsle v0.1.70：修复韩文/多语言歌词显示为方块的问题（恢复 Malgun Gothic 字体，内存映射加载，内存占用仍约 70MB）。",
+  "notes": "WinIsle v0.1.70（安装包更新）：修复频谱鼓点整排抬升导致的平齐问题；模块切换改为极简淡入，降低切换瞬间 CPU 占用。",
   "setup": {
     "name": "WinIsle-Setup-0.1.70.exe",
     "url": "download/WinIsle-Setup-0.1.70.exe",
-    "size": 6120918,
-    "sha256": "d629c65d33bb7730c0787920fe63219783fc846c14dcbb5dcb1e03935656d80b"
+    "size": 6121092,
+    "sha256": "f3c6459b5f0ef3cb2213784fb79b5731045289d147db64e3c2241f0fc53ad022"
   },
   "portable": {
     "name": "WinIsle-0.1.70-portable.zip",
     "url": "download/WinIsle-0.1.70-portable.zip",
-    "size": 5396810,
-    "sha256": "fbf83a9ae9c083b047deea6a59852e943c29f0058722332cb1488174e38a6a32"
+    "size": 5396230,
+    "sha256": "a48f31fb03809c0ad5c8ea5d529dcc41945994b698c24ea507fb834e690e0081"
   },
   "pub_date": "2026-11-30"
 }

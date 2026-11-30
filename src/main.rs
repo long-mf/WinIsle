@@ -4416,11 +4416,8 @@ let idle_n = ((idle_target - 0.30) / 0.50).clamp(0.0, 1.0);
                 let drive = 0.14 + 1.10 * mix; // "静音".14"，重鼓≈1.24"
                 // 
 let kick = kick_frame;
-                // 鼓点整体抬升：不再只靠两侧碗形把低频放大，而是让整排柱子随底鼓一起弹起；
-                // 用 bandv 调制，保留各频段强弱差异，避免整排变成一条平坦的横线。
-                let punch = kick.powf(0.60);
-                let lift = punch * (0.55 + 0.55 * bandv) * (0.62 + 0.38 * bowl);
-                let vr = bowl * drive * flick * (0.60 + 0.55 * kick) + lift;
+                // 每根柱子按自身频段能量起伏，不做整排统一抬升，保留频段间高低差。
+                let vr = bowl * drive * flick * (0.55 + 0.90 * kick);
                 let knee = 0.70f32;
                 let ceil = 0.99f32;
                 let target = if vr <= knee {
@@ -4428,12 +4425,8 @@ let kick = kick_frame;
                 } else {
                     knee + (ceil - knee) * (1.0 - (-(vr - knee) / (ceil - knee) * 1.8).exp())
                 };
-                // 
-                //                  //                 // onset
+                // 只保证不低于静止呼吸高度，不做整排统一抬升。
                 let target = target.max(idle_v);
-                // 鼓点命中时给整排一个共同的地板抬升（用 punch 调制），避免只有低频段在跳、
-                // 中高段仍像静止，整体看起来不够“炸”。
-                let target = target.max((idle_v + punch * 0.65).min(0.99));
                 let target = idle_v + (target - idle_v) * onset;
                 self.wave_play[si] = target;
                 target
@@ -5718,7 +5711,14 @@ fn draw_expanded_panel(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, pi
         let settings_active = self.show_settings && !(self.w_city_search && self.w_city_search_from_weather);
         let settings_idx = (items.len() - 1) as f32;
         let sel_target = if settings_active { settings_idx } else { active as f32 };
-        let sel_f = ui.ctx().animate_value_with_time(egui::Id::new("rail_sel"), sel_target, 0.18);
+        // 默认采用极简淡入：只淡入、不位移，并把高亮直接落位，尽量只重绘少数几帧。
+        // 如需回到滑动+淡入，显式设置 WINISLE_SWITCH_SLIDE=1。
+        let fade_switch = std::env::var_os("WINISLE_SWITCH_SLIDE").is_none();
+        let sel_f = if fade_switch {
+            sel_target
+        } else {
+            ui.ctx().animate_value_with_time(egui::Id::new("rail_sel"), sel_target, 0.14)
+        };
         // 
         {
             let hl_y = top_y + sel_f * item_h - rail_scroll;
@@ -5830,14 +5830,20 @@ if self.show_rail_update() {
         }
 
         // 
+        let switch_secs = if fade_switch { 0.08 } else { 0.14 };
         let (switch_p, switch_dir) = if let Some(at) = self.rail_anim_at {
-            let p = (at.elapsed().as_secs_f32() / 0.18).clamp(0.0, 1.0);
+            let p = (at.elapsed().as_secs_f32() / switch_secs).clamp(0.0, 1.0);
             let new_idx = self.active.rail_idx();
             (p, (new_idx - self.rail_from).signum())
         } else {
             (1.0f32, 0.0f32)
         };
-        if switch_p >= 1.0 { self.rail_anim_at = None; }
+        if switch_p >= 1.0 {
+            self.rail_anim_at = None;
+        } else if fade_switch {
+            // 只做几次很轻的淡入，不跑满 60fps；过渡短、峰值低。
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(28));
+        }
 
 
         let content = egui::Rect::from_min_max(
@@ -5853,7 +5859,12 @@ if self.show_rail_update() {
         if (starget - self.settings_anim).abs() > 0.0005 { ui.ctx().request_repaint(); }
         let svis = self.settings_anim;
         let switch_ease = 1.0 - (1.0 - switch_p).powi(3);
-        let dx = switch_dir * (1.0 - switch_ease) * 26.0;
+        // 纯淡入对比模式：不做横向位移，只保留透明遮罩渐隐。
+        let dx = if fade_switch {
+            0.0
+        } else {
+            switch_dir * (1.0 - switch_ease) * 26.0
+        };
         let cslide = egui::Rect::from_min_max(
             egui::pos2(content.left() + dx, content.top()),
             egui::pos2(content.right() + dx, content.bottom()),
@@ -5896,7 +5907,9 @@ if self.show_rail_update() {
         // 过渡遮罩：仅用于模块切换时淡入新页；设置页的开/合（含淡出）由 draw_settings_page 自身背景负责。
         let mut mask_a = 0.0f32;
         if switch_p < 0.999 {
-            mask_a = mask_a.max((1.0 - switch_p).powf(1.5));
+            let base = (1.0 - switch_p).powf(1.5);
+            // 极简淡入不要从全黑开始，轻微压暗即可。
+            mask_a = mask_a.max(if fade_switch { base * 0.45 } else { base });
         }
         // 设置页淡出由 draw_settings_page 自身画的背景（alpha×vis）完成，这里不再叠加遮罩，避免双重压暗
 
