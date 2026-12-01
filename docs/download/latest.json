@@ -1,17 +1,17 @@
 {
   "version": "0.1.70",
-  "notes": "WinIsle v0.1.70 安装包更新：修复频谱鼓点整排抬升导致的平齐；模块切换改为极简淡入降低瞬时 CPU；长歌词开头先展示、1 秒后匀速滚动；修复关闭音乐客户端后展开不自动收起；降低高频鼠标移动时的整窗重绘。",
+  "notes": "WinIsle v0.1.70 安装包更新：修复收起后偶发闪白（窗口尺寸固定，展开/收起动画不变）；降低高频鼠标移动时的整窗重绘；长歌词开头先展示、1 秒后匀速滚动；修复关闭音乐客户端后展开不自动收起；修复频谱鼓点整排抬升导致的平齐。",
   "setup": {
     "name": "WinIsle-Setup-0.1.70.exe",
     "url": "download/WinIsle-Setup-0.1.70.exe",
-    "size": 6121781,
-    "sha256": "1d7b7852d7293d924c6aa7a74511b2cff19bed7ec90c1d2594f1813cc73031a6"
+    "size": 6121608,
+    "sha256": "6fc29c1c0f6c6ee56503fe001eee3b706231502245579de8563aae98a259335c"
   },
   "portable": {
     "name": "WinIsle-0.1.70-portable.zip",
     "url": "download/WinIsle-0.1.70-portable.zip",
-    "size": 5397306,
-    "sha256": "91f2f41d78664b4e6adeb401e3dc4e32ee33cd0ce43e85bcea3913746542793a"
+    "size": 5396956,
+    "sha256": "bc06598e06f3c1aa5a224a22fe2cabe416257ea6bd27fcb650a6a0f603a9e92"
   },
-  "pub_date": "2026-11-30"
+  "pub_date": "2026-12-01"
 }

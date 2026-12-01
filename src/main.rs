@@ -2324,7 +2324,9 @@ if std::env::var_os("WINISLE_NO_LAYERED").is_none() {
 
             self.target = 1.0;
             self.collapse_at = None;
-            let dt = ctx.input(|i| i.stable_dt).min(0.05);
+            // 首次展开必须按一帧的时长推进：空闲时上一帧可能已过去 1 秒，
+            // 直接用 stable_dt 会让 expanded 第一帧就跳到 0.63，视觉上像“闪一下”。
+            let dt = ctx.input(|i| i.stable_dt).min(1.0 / 60.0);
             let k = 1.0 - (-20.0 * dt).exp();
             self.expanded += (1.0 - self.expanded) * k;
             if (1.0 - self.expanded).abs() > 0.002 {
@@ -2335,7 +2337,7 @@ if std::env::var_os("WINISLE_NO_LAYERED").is_none() {
         if std::env::var_os("WINISLE_CYCLE").is_some() {
             let t = ctx.input(|i| i.time);
             self.target = if (t % 4.0) < 2.0 { 1.0 } else { 0.0 };
-            let dt = ctx.input(|i| i.stable_dt).min(0.05);
+            let dt = ctx.input(|i| i.stable_dt).min(1.0 / 60.0);
             let k = 1.0 - (-20.0 * dt).exp();
             self.expanded += (self.target - self.expanded) * k;
             if (self.target - self.expanded).abs() > 0.002 {
@@ -2391,7 +2393,7 @@ if std::env::var_os("WINISLE_NO_LAYERED").is_none() {
                 }
             }
         }
-        let dt = ctx.input(|i| i.stable_dt).min(0.05);
+        let dt = ctx.input(|i| i.stable_dt).min(1.0 / 60.0);
         let k = 1.0 - (-20.0 * dt).exp();
         self.expanded += (self.target - self.expanded) * k;
         if (self.expanded - self.target).abs() < 0.002 {
@@ -3201,25 +3203,11 @@ fn top_h_anchor(&self) -> i32 {
     /// ?????????????????????? 300px ??????????/???
     /// ????????????????????????????????
     fn full_size(&self) -> egui::Vec2 {
-        let collapsed_h = H_COLLAPSED + TOP_OVERLAP + 2.0 * MARGIN;
         let expanded_h = H_EXPANDED + 2.0 * MARGIN;
-        // 顶部停靠时不要在展开/收起的每一帧都改窗口高度：winit 每次 SetWindowPos 都会
-        // 触发一次 DWM/布局重算（实测单帧 13–20ms，正是“展开瞬间 CPU 飙一下”的来源）。
-        // 展开开始时一次性切到全高，收起结束时一次性切回小窗；中间内容自己按 e 缩放，
-        // 视觉上没有区别（多余区域本来全透明）。
-        let h = if matches!(
-            self.cfg.position,
-            DockPosition::TopCenter | DockPosition::TopLeft | DockPosition::TopRight
-        ) {
-            if self.target > 0.5 || self.expanded > 0.02 {
-                expanded_h
-            } else {
-                collapsed_h
-            }
-        } else {
-            collapsed_h + (expanded_h - collapsed_h) * self.expanded
-        };
-        egui::vec2(W_EXPANDED + 2.0 * MARGIN, h)
+        // 窗口尺寸只用来承载岛体，岛体尺寸/动画仍由 pill_rect_e 按 expanded 驱动，完全不受影响。
+        // 这里保持窗口为展开尺寸，避免收起结束那一帧 SetWindowPos 改窗口尺寸：
+        // 透明分层窗口一旦 resize，DWM 会在那一帧丢掉合成结果，透出背后的浅色页面（闪白一下）。
+        egui::vec2(W_EXPANDED + 2.0 * MARGIN, expanded_h)
     }
 
     fn pill_rect_e(&self, full: egui::Rect, e: f32) -> egui::Rect {
