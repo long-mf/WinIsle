@@ -1,17 +1,17 @@
 {
-  "version": "0.1.70",
-  "notes": "WinIsle v0.1.70 安装包更新：修复收起后偶发闪白（窗口尺寸固定，展开/收起动画不变）；降低高频鼠标移动时的整窗重绘；长歌词开头先展示、1 秒后匀速滚动；修复关闭音乐客户端后展开不自动收起；修复频谱鼓点整排抬升导致的平齐。",
+  "version": "1.0.0",
+  "notes": "WinIsle 1.0.0 全新版本：移除波纹频谱功能；歌词逐字与走马灯渲染优化（长歌词更顺滑）；歌词位置微调。",
   "setup": {
-    "name": "WinIsle-Setup-0.1.70.exe",
-    "url": "download/WinIsle-Setup-0.1.70.exe",
-    "size": 6121608,
-    "sha256": "6fc29c1c0f6c6ee56503fe001eee3b706231502245579de8563aae98a259335c"
+    "name": "WinIsle-Setup-1.0.0.exe",
+    "url": "download/WinIsle-Setup-1.0.0.exe",
+    "size": 6111506,
+    "sha256": "0fde3a618d9187f7dd27d3c54280d8f398f51d14d9646461f90b528c427638dc"
   },
   "portable": {
-    "name": "WinIsle-0.1.70-portable.zip",
-    "url": "download/WinIsle-0.1.70-portable.zip",
-    "size": 5396956,
-    "sha256": "bc06598e06f3c1aa5a224a22fe2cabe416257ea6bd27fcb650a6a0f603a9e92"
+    "name": "WinIsle-1.0.0-portable.zip",
+    "url": "download/WinIsle-1.0.0-portable.zip",
+    "size": 5383816,
+    "sha256": "08c22f98b7cb668b26478a1531c0de06391a11fad58296b703cc34598b1f4525"
   },
-  "pub_date": "2026-12-01"
+  "pub_date": "2026-12-09"
 }

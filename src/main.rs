@@ -13,7 +13,6 @@ mod soda_patch;
 mod update;
 mod paths;
 mod weather;
-mod audio_meter;
 mod soda_now;
 mod life;
 mod note;
@@ -350,7 +349,6 @@ struct Config {
     /// 
     spectrum: bool,
     /// 
-    water_spectrum: bool,
     /// 0==
     collapsed_mode: u8,
     /// ..FACES.len()-1
@@ -407,7 +405,6 @@ impl Default for Config {
             side_snap: false,
             lyric_font: 13.0,
             spectrum: true,
-            water_spectrum: true,
             collapsed_mode: 0,
             idle_face: 1,
             collapsed_layout: String::new(),
@@ -494,7 +491,6 @@ impl Config {
                     "side_snap" => cfg.side_snap = v == "1" || v == "true",
                     "lyric_font" => cfg.lyric_font = v.parse().unwrap_or(cfg.lyric_font),
                     "spectrum" => cfg.spectrum = v == "1" || v == "true",
-                    "water_spectrum" => cfg.water_spectrum = v == "1" || v == "true",
                     "upd_seen_rail" => cfg.upd_seen_rail = v.to_string(),
                     "upd_seen_collapsed" => cfg.upd_seen_collapsed = v.to_string(),
                     "upd_seen_row" => cfg.upd_seen_row = v.to_string(),
@@ -541,7 +537,7 @@ if (cfg.idle_face as usize) >= FACES.len() || FACE_REMOVED[cfg.idle_face as usiz
 
     fn save(&self) {
         let text = format!(
-            "# WinIsle 配置\nposition={}\nx_frac={}\ny_frac={}\nfont={}\ndelay_ms={}\nbg={},{},{}\nalpha={}\nradius={}\nshow_seconds={}\nshow_date={}\nautostart={}\ntheme={}\nlyric_shift_ms={}\nroll_anim={}\nroll_ms={}\nchar_green={}\nmarquee={}\nedge_fade={}\nside_snap={}\nlyric_font={}\nspectrum={}\nwater_spectrum={}\ncollapsed_mode={}\nidle_face={}\ncollapsed_layout={}\nupd_seen_rail={}\nupd_seen_collapsed={}\nupd_seen_row={}\nupd_checked_day={}\nweather_city={}\nweather_city_name={}\nweather_unit={}\nweather_show_temp={}\nweather_show_text={}\nmon_x={}\nmon_y={}\n",
+            "# WinIsle 配置\nposition={}\nx_frac={}\ny_frac={}\nfont={}\ndelay_ms={}\nbg={},{},{}\nalpha={}\nradius={}\nshow_seconds={}\nshow_date={}\nautostart={}\ntheme={}\nlyric_shift_ms={}\nroll_anim={}\nroll_ms={}\nchar_green={}\nmarquee={}\nedge_fade={}\nside_snap={}\nlyric_font={}\nspectrum={}\ncollapsed_mode={}\nidle_face={}\ncollapsed_layout={}\nupd_seen_rail={}\nupd_seen_collapsed={}\nupd_seen_row={}\nupd_checked_day={}\nweather_city={}\nweather_city_name={}\nweather_unit={}\nweather_show_temp={}\nweather_show_text={}\nmon_x={}\nmon_y={}\n",
             self.position.as_str(),
             self.x_frac,
             self.y_frac,
@@ -565,7 +561,6 @@ if (cfg.idle_face as usize) >= FACES.len() || FACE_REMOVED[cfg.idle_face as usiz
             self.side_snap as u8,
             self.lyric_font,
             self.spectrum as u8,
-            self.water_spectrum as u8,
             self.collapsed_mode,
             self.idle_face,
             self.collapsed_layout,
@@ -1476,17 +1471,6 @@ struct IslandApp {
     spec_speed: f32,
     /// 
     spec_last_t: f64,
-   /// 0..127   /// water-reflection-test.html fakeBins
-    wave_idle: [f32; 128],
-    /// 
-    wave_play: [f32; 128],
-    wave_disp: [f32; 128],
-    /// /=1=
-    wave_mix: f32,
-    ///  60fps 5fps 
-    wave_active: bool,
-    /// 0 0.35s
-    wave_onset: f32,
     ///  60fps200Hzvsync 200fps
     frame_last: Instant,
     /// (
@@ -1936,12 +1920,6 @@ let (r, cov, settled) = if light {
             spec_phase: 0.0,
             spec_speed: 5.2,
             spec_last_t: 0.0,
-            wave_idle: [0.52; 128],
-            wave_play: [0.0; 128],
-        wave_disp: [0.52; 128],
-            wave_mix: 0.0,
-        wave_active: false,
-        wave_onset: 0.0,
             frame_last: Instant::now() - Duration::from_millis(20),
             prev_req_ms: 16.0,
             last_busy: Instant::now(),
@@ -4233,307 +4211,6 @@ if self.music_motion {
         }
     }
 
-    fn draw_water_reflection(&mut self, painter: &egui::Painter, rect: egui::Rect, fill_rect: egui::Rect, br: f32, accent: egui::Color32, a: u8, t: f64) {
-        if rect.width() < 30.0 || rect.height() < 18.0 || a == 0 {
-            self.wave_active = false;
-            return;
-        }
-        // 水波频谱是持续动画：空闲时也有由 tt 驱动的 beat/shape 波形，
-        // 不能按静止内容降到 5fps。播放时由模块自身声明“需要 60fps 刷新”，
-        // 中央调度据此保持 target_ms=16ms；暂停时水波只做慢速呼吸，30fps 足够平滑，
-        // 避免“暂停页面也一直 60fps”白白烧 CPU。
-        self.wave_active = false;
-        let zero_r = egui::CornerRadius { nw: 0, ne: 0, sw: 0, se: 0 };
-        // 
-let over = 4.0f32;
-        let clip_rect = egui::Rect::from_min_max(
-            egui::pos2(fill_rect.left(), rect.top() - 10.0),
-            fill_rect.max,
-        );
-        let clip = painter.with_clip_rect(clip_rect);
-        let uv = egui::epaint::WHITE_UV;
-        let grad_rect = |p: &egui::Painter, r: egui::Rect, top: egui::Color32, bot: egui::Color32| {
-            if r.width() <= 0.0 || r.height() <= 0.0 {
-                return;
-            }
-            let mut m = egui::Mesh::default();
-            m.vertices.push(egui::epaint::Vertex { pos: r.left_top(), uv, color: top });
-            m.vertices.push(egui::epaint::Vertex { pos: r.right_top(), uv, color: top });
-            m.vertices.push(egui::epaint::Vertex { pos: r.right_bottom(), uv, color: bot });
-            m.vertices.push(egui::epaint::Vertex { pos: r.left_bottom(), uv, color: bot });
-            m.indices = vec![0, 1, 2, 0, 2, 3];
-            p.add(egui::Shape::mesh(m));
-        };
-
-        //         // 
-let _ = accent;
-        let br = br.max(0.0);
-        let right = fill_rect.right();
-        let bottom_y = fill_rect.bottom();
-        //   yxse
-        let max_x_at = |y: f32| -> f32 {
-            if br <= 0.5 || y <= bottom_y - br {
-                right
-            } else {
-                let dy = (y - (bottom_y - br)).clamp(0.0, br);
-                right - br + (br * br - dy * dy).max(0.0).sqrt()
-            }
-        };
-        //  xy
-        let bottom_at = |x: f32| -> f32 {
-            if br <= 0.5 || x <= right - br {
-                bottom_y
-            } else {
-                let dx = (x - (right - br)).clamp(0.0, br);
-                bottom_y - br + (br * br - dx * dx).max(0.0).sqrt()
-            }
-        };
-
-        let pad_x = 2.0f32;
-        let x0 = fill_rect.left() + pad_x;
-        let x1 = fill_rect.right();
-        // .55.60
-let horizon = rect.top() + rect.height() * 0.60;
-        let max_h = (horizon - (rect.top() - over) - 2.0).max(2.0);
-        let refl_depth = (rect.bottom() - horizon - 1.0).max(2.0);
-        let n = (((x1 - x0) / 7.0).floor() as usize).clamp(20, 72);
-        let gap = 2.0f32;
-        let bw = (((x1 - x0) - gap * (n as f32 - 1.0)) / n as f32).max(1.0);
-
-        let playing = self.is_playing();
-        if playing {
-            self.wave_active = true;
-        } else {
-            // 暂停时水波是慢速呼吸动画，33ms（约30fps）已足够平滑，不再强占60fps。
-            painter
-                .ctx()
-                .request_repaint_after(std::time::Duration::from_millis(33));
-        }
-        // 每帧只取一次音频数据；不要在逐根柱子的循环里重复调用（每次都会复制 64 个频段）。
-        let bands_now = if playing { Some(crate::audio_meter::bands()) } else { None };
-        let kick_frame = if playing { crate::audio_meter::kick() } else { 0.0 };
-        let tt = t as f32;
-        // water-reflection-test.html 
-        let dt = painter.ctx().input(|i| i.stable_dt).clamp(0.001, 0.05);
-        let ease_idle = 1.0 - (-dt / 0.16).exp();
-        // 
-        // vv 0.11s  
-let ease_mix = 1.0 - (-dt / 0.30).exp();
-        self.wave_mix += ((if playing { 1.0 } else { 0.0 }) - self.wave_mix) * ease_mix;
-        let wave_mix = self.wave_mix.clamp(0.0, 1.0);
-        //  ~0.35s  0         // 
-let want_onset = if playing { 1.0 } else { 0.0 };
-        let ease_onset = 1.0 - (-dt / 0.35).exp();
-        self.wave_onset += (want_onset - self.wave_onset) * ease_onset;
-        self.wave_onset = self.wave_onset.clamp(0.0, 1.0);
-        let onset = self.wave_onset;
-        // 频谱在绘制期间始终是动态模块，刷新需求已在函数入口声明，不再只按过渡期判断。
-        // [0,1)/
-let hash01 = |mut x: u32| -> f32 {
-            x ^= x >> 16;
-            x = x.wrapping_mul(0x7feb_352d);
-            x ^= x >> 15;
-            x = x.wrapping_mul(0x846c_a68b);
-            x ^= x >> 16;
-            (x & 0xffff) as f32 / 65535.0
-        };
-        let framef = (tt * 30.0) as u32;
-        let smoothstep = |a: f32, b: f32, x: f32| -> f32 {
-            let x = ((x - a) / (b - a)).clamp(0.0, 1.0);
-            x * x * (3.0 - 2.0 * x)
-        };
-        // HSLRGB water-reflection-test.html 195  330
-let hsl = |h: f32, s: f32, l: f32, alpha: u8| -> egui::Color32 {
-            let h = h.rem_euclid(360.0);
-            let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
-            let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
-            let m = l - c * 0.5;
-            let (r, g, b) = if h < 60.0 {
-                (c, x, 0.0)
-            } else if h < 120.0 {
-                (x, c, 0.0)
-            } else if h < 180.0 {
-                (0.0, c, x)
-            } else if h < 240.0 {
-                (0.0, x, c)
-            } else if h < 300.0 {
-                (x, 0.0, c)
-            } else {
-                (c, 0.0, x)
-            };
-            egui::Color32::from_rgba_unmultiplied(
-                ((r + m) * 255.0).clamp(0.0, 255.0) as u8,
-                ((g + m) * 255.0).clamp(0.0, 255.0) as u8,
-                ((b + m) * 255.0).clamp(0.0, 255.0) as u8,
-                alpha,
-            )
-        };
-
-        grad_rect(
-            &clip,
-            egui::Rect::from_min_max(egui::pos2(fill_rect.left(), rect.top()), egui::pos2(fill_rect.right(), horizon)),
-            egui::Color32::from_rgba_unmultiplied(8, 16, 34, 0),
-            egui::Color32::from_rgba_unmultiplied(14, 34, 64, (a as f32 * 0.32) as u8),
-        );
-        {
-            let top_c = egui::Color32::from_rgba_unmultiplied(10, 42, 74, (a as f32 * 0.58) as u8);
-            let bot_c = egui::Color32::from_rgba_unmultiplied(3, 10, 24, (a as f32 * 0.88) as u8);
-            let cols = ((fill_rect.width() / 6.0).ceil() as usize).max(2);
-            let mut m = egui::Mesh::default();
-            for k in 0..=cols {
-                let x = fill_rect.left() + fill_rect.width() * (k as f32 / cols as f32);
-                let yb = bottom_at(x);
-                m.vertices.push(egui::epaint::Vertex { pos: egui::pos2(x, horizon), uv, color: top_c });
-                m.vertices.push(egui::epaint::Vertex { pos: egui::pos2(x, yb.max(horizon)), uv, color: bot_c });
-            }
-            for k in 0..cols {
-                let i0 = (k * 2) as u32;
-                let i1 = i0 + 1;
-                let i2 = i0 + 2;
-                let i3 = i0 + 3;
-                m.indices.extend_from_slice(&[i0, i1, i2, i1, i3, i2]);
-            }
-            clip.add(egui::Shape::mesh(m));
-        }
-
-        // 把所有柱体的渐变和倒影分别合进两个 mesh，避免每帧提交上千个独立矩形（GPU/驱动提交开销很大）。
-        let mut bars_mesh = egui::Mesh::default();
-        let mut refl_mesh = egui::Mesh::default();
-        for i in 0..n {
-            let f = i as f32 / (n as f32 - 1.0).max(1.0);
-            let d = ((f - 0.5).abs() * 2.0).clamp(0.0, 1.0);
-            // 中间地板从 0.18 抬高到 0.26，避免整排柱子中段贴地、鼓点只有两端动。
-let bowl = 0.26 + 0.98 * d.powf(1.7);
-            let beat = ((tt * std::f32::consts::PI * (128.0 / 60.0) / 2.0).sin() * 0.5 + 0.5).powi(4);
-            // +  + 
-let shape = 0.12 * (f * std::f32::consts::TAU * 1.0 + tt * 0.9).sin()
-                + 0.07 * (f * std::f32::consts::TAU * 2.0 - tt * 0.6).sin()
-                + 0.04 * (f * std::f32::consts::TAU * 3.5 + tt * 1.3).sin();
-            let rnd = hash01((i as u32).wrapping_mul(2_654_435_761) ^ 0x9e37_79b9) * 2.0 - 1.0;
-            let idle_target = (0.50 + shape + 0.05 * rnd + 0.09 * beat).clamp(0.30, 0.80);
-            let si = ((f * 127.0).round() as usize).min(127);
-            let prev_idle = self.wave_idle[si];
-            let idle_s = prev_idle + (idle_target - prev_idle) * ease_idle;
-            self.wave_idle[si] = idle_s;
-            let idle_v = (idle_s * bowl).clamp(0.0, 1.0);
-            let play_v = if playing {
-                // 
-                // /
-                let bands_now = bands_now.as_ref().expect("playing 时已取频段");
-                let bpos = f * (crate::audio_meter::NBANDS - 1) as f32;
-                let bi = bpos.floor() as usize;
-                let bf = bpos - bi as f32;
-                let b0 = bands_now[bi.min(crate::audio_meter::NBANDS - 1)];
-                let b1 = bands_now[(bi + 1).min(crate::audio_meter::NBANDS - 1)];
-                let band = b0 + (b1 - b0) * bf; // 0..1 "真实能量"
-                // /gamma flick 
-let bandv = band.powf(0.72);
-                let flick = 0.97 + 0.06 * hash01((i as u32) ^ framef.wrapping_mul(2_654_435_761));
-                // 78%2%
-let idle_n = ((idle_target - 0.30) / 0.50).clamp(0.0, 1.0);
-                let mix = 0.22 * idle_n + 0.78 * bandv;
-                let drive = 0.14 + 1.10 * mix; // "静音".14"，重鼓≈1.24"
-                // 
-let kick = kick_frame;
-                // 每根柱子按自身频段能量起伏，不做整排统一抬升，保留频段间高低差。
-                let vr = bowl * drive * flick * (0.55 + 0.90 * kick);
-                let knee = 0.70f32;
-                let ceil = 0.99f32;
-                let target = if vr <= knee {
-                    vr
-                } else {
-                    knee + (ceil - knee) * (1.0 - (-(vr - knee) / (ceil - knee) * 1.8).exp())
-                };
-                // 只保证不低于静止呼吸高度，不做整排统一抬升。
-                let target = target.max(idle_v);
-                let target = idle_v + (target - idle_v) * onset;
-                self.wave_play[si] = target;
-                target
-            } else {
-                self.wave_play[si]
-            };
-            // 
-let vv = idle_v * (1.0 - wave_mix) + play_v * wave_mix;
-            // 
-let prev_disp = self.wave_disp[si];
-            let tau_disp = if vv > prev_disp { 0.030_f32 } else { 0.17_f32 };
-            let ease_disp = 1.0 - (-dt / tau_disp).exp();
-            let disp = prev_disp + (vv - prev_disp) * ease_disp;
-            self.wave_disp[si] = disp;
-            let v = disp.clamp(0.05, 0.99);
-            let hgt = (v * max_h).max(1.5) + 5.0;
-            let bx = x0 + i as f32 * (bw + gap);
-
-            // HTML 9530
-            let hue = 195.0 + f * 135.0;
-            let base = hsl(hue, 0.92, 0.62, 255);
-            let top_c = hsl(hue, 0.96, 0.78, (a as f32 * 0.98) as u8);
-            let bot_c = hsl(hue, 0.90, 0.52, (a as f32 * 0.26) as u8);
-            let bi0 = bars_mesh.vertices.len() as u32;
-            bars_mesh.vertices.push(egui::epaint::Vertex { pos: egui::pos2(bx, horizon - hgt), uv, color: top_c });
-            bars_mesh.vertices.push(egui::epaint::Vertex { pos: egui::pos2(bx + bw, horizon - hgt), uv, color: top_c });
-            bars_mesh.vertices.push(egui::epaint::Vertex { pos: egui::pos2(bx + bw, horizon), uv, color: bot_c });
-            bars_mesh.vertices.push(egui::epaint::Vertex { pos: egui::pos2(bx, horizon), uv, color: bot_c });
-            bars_mesh.indices.extend_from_slice(&[bi0, bi0 + 1, bi0 + 2, bi0, bi0 + 2, bi0 + 3]);
-            // .5px cap
-            //              // + HTML
-            let refl_h = (hgt * 0.85).min(refl_depth);
-            let segs = 14usize;
-            for s in 0..segs {
-                let depth = (s + 1) as f32 / segs as f32;
-                let yy = horizon + depth * refl_h;
-                let amp = 0.6 + depth * 4.2;
-                let off = (yy * 0.09 + tt * 2.6 + i as f32 * 0.4).sin() * amp;
-                let ra = ((1.0 - depth) * 0.50 * (0.35 + 0.65 * v) * a as f32) as u8;
-                let rc = egui::Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), ra.max(2));
-                let seg_h = refl_h / segs as f32 + 0.7;
-                let rx0 = bx + off;
-                let rx1 = (rx0 + bw).min(max_x_at((yy + seg_h).min(bottom_y)));
-                if rx1 > rx0 {
-                    let ri = refl_mesh.vertices.len() as u32;
-                    let yb = yy + seg_h;
-                    refl_mesh.vertices.push(egui::epaint::Vertex { pos: egui::pos2(rx0, yy), uv, color: rc });
-                    refl_mesh.vertices.push(egui::epaint::Vertex { pos: egui::pos2(rx1, yy), uv, color: rc });
-                    refl_mesh.vertices.push(egui::epaint::Vertex { pos: egui::pos2(rx1, yb), uv, color: rc });
-                    refl_mesh.vertices.push(egui::epaint::Vertex { pos: egui::pos2(rx0, yb), uv, color: rc });
-                    refl_mesh.indices.extend_from_slice(&[ri, ri + 1, ri + 2, ri, ri + 2, ri + 3]);
-                }
-            }
-        }
-
-        if !bars_mesh.vertices.is_empty() {
-            clip.add(egui::Shape::mesh(bars_mesh));
-        }
-        if !refl_mesh.vertices.is_empty() {
-            clip.add(egui::Shape::mesh(refl_mesh));
-        }
-
-        // HTML 
-for s in 0..4 {
-            let yy = horizon + 5.0 + s as f32 * (refl_depth / 5.0);
-            let steps = (((x1 - x0) / 8.0).max(2.0)) as i32;
-            let mut pts = Vec::with_capacity((steps + 1) as usize);
-            for k in 0..=steps {
-                let x = x0 + k as f32 * 8.0;
-                let wy = yy + ((x * 0.03 + tt * 2.0 + s as f32).sin()) * 1.2;
-                if x <= max_x_at(wy) {
-                    pts.push(egui::pos2(x, wy));
-                }
-            }
-            let ca = ((a as f32) * (0.06 - s as f32 * 0.008)).max(0.0) as u8;
-            clip.add(egui::Shape::line(
-                pts,
-                egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(140, 225, 255, ca)),
-            ));
-        }
-
-        clip.rect_filled(
-            egui::Rect::from_min_max(egui::pos2(fill_rect.left(), horizon - 0.5), egui::pos2(fill_rect.right(), horizon + 0.5)),
-            zero_r,
-            egui::Color32::from_rgba_unmultiplied(150, 235, 255, (a as f32 * 0.20) as u8),
-        );
-    }
-
     ///  +     ///  250
 fn draw_collapsed_lyrics(&mut self, painter: &egui::Painter, text_rect: egui::Rect, fg: egui::Color32, base: egui::Color32, green: egui::Color32, am: u8, t: f64) {
         let fill_green = if self.cfg.char_green { green } else { base };
@@ -4804,6 +4481,43 @@ fn draw_collapsed_weather(&mut self, painter: &egui::Painter, x: f32, _x1: f32, 
             painter.with_clip_rect(clip).galley(pos, galley.clone(), color);
             return;
         }
+        // 快速路径：底色不透明 → 整段文字只画一次 + 左右各一片渐变遮罩（与标题走马灯同法）。
+        // 旧写法（下方 bands 回退）按 8+8 条裁剪带把整段 galley 反复重画，长歌词每帧几十次、CPU 尖峰。
+        let bg = egui::Color32::from_rgba_unmultiplied(self.cfg.bg[0], self.cfg.bg[1], self.cfg.bg[2], self.cfg.alpha);
+        if self.cfg.alpha >= 250 {
+            painter.with_clip_rect(clip).galley(pos, galley.clone(), color);
+            let fw = fade_w.min(clip.width() * 0.5).max(1.0);
+            let bgo = egui::Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), 255);
+            let bgc = egui::Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), 0);
+            let mut m = egui::Mesh::default();
+            let push_quad = |m: &mut egui::Mesh, x0: f32, x1: f32, c0: egui::Color32, c1: egui::Color32| {
+                if x1 <= x0 {
+                    return;
+                }
+                let i0 = m.vertices.len() as u32;
+                m.vertices.push(egui::epaint::Vertex { pos: egui::pos2(x0, clip.top()), uv: egui::epaint::WHITE_UV, color: c0 });
+                m.vertices.push(egui::epaint::Vertex { pos: egui::pos2(x1, clip.top()), uv: egui::epaint::WHITE_UV, color: c1 });
+                m.vertices.push(egui::epaint::Vertex { pos: egui::pos2(x1, clip.bottom()), uv: egui::epaint::WHITE_UV, color: c1 });
+                m.vertices.push(egui::epaint::Vertex { pos: egui::pos2(x0, clip.bottom()), uv: egui::epaint::WHITE_UV, color: c0 });
+                m.indices.extend_from_slice(&[i0, i0 + 1, i0 + 2, i0, i0 + 2, i0 + 3]);
+            };
+            if fade_left {
+                let lx1 = (clip.left() + fw).min(clip.right());
+                if lx1 > clip.left() {
+                    push_quad(&mut m, clip.left(), lx1, bgo, bgc);
+                }
+            }
+            if fade_right {
+                let rx0 = (clip.right() - fw).max(clip.left());
+                if clip.right() > rx0 {
+                    push_quad(&mut m, rx0, clip.right(), bgc, bgo);
+                }
+            }
+            if !m.vertices.is_empty() {
+                painter.with_clip_rect(clip).add(egui::Shape::mesh(m));
+            }
+            return;
+        }
         let fw = fade_w.min(clip.width() * 0.5).max(1.0);
         let lf = if fade_left { fw } else { 0.0 };
         let rf = if fade_right { fw } else { 0.0 };
@@ -5007,12 +4721,8 @@ if fade_right {
         } else {
             0.0
         };
-        // fill galley
-        let galf = if prog > 0.0 {
-            Some(painter.layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::PLACEHOLDER))
-        } else {
-            None
-        };
+        // 逐字绿色层复用同一份 galley（省一次重复排版；绘制时按 fill 颜色着色即可）
+        let use_fill = prog > 0.0;
         //  
 let fade_on = left_fade && scroll;
         let more_right = scroll && (tw - (off + rect.width()) > 0.5);
@@ -5027,7 +4737,7 @@ let fade_on = left_fade && scroll;
                 rect.center().x - tw * 0.5
             };
             self.galley_left_fade(painter, rect, egui::pos2(left, y), &galley, base, fw, fade_on, fade_right);
-            if let Some(gf) = &galf {
+            if use_fill {
                 let right = left + self.lyric_fill_dx(&galley, prog);
                 let gcl = egui::Rect::from_min_max(
                     egui::pos2(left, rect.top()),
@@ -5036,7 +4746,7 @@ let fade_on = left_fade && scroll;
                 .intersect(rect);
                 let fill_right_fade = fade_right && (right >= rect.right() - 0.5);
                 if gcl.width() > 0.5 {
-                    self.galley_left_fade(painter, gcl, egui::pos2(left, y), gf, fill, fw, fade_on, fill_right_fade);
+                    self.galley_left_fade(painter, gcl, egui::pos2(left, y), &galley, fill, fw, fade_on, fill_right_fade);
                 }
             }
         }
@@ -5462,29 +5172,17 @@ self.spos = cp;
         let row_h = 22.0f32;
         let lx0 = cx0 - disc_pad;
         // 
-let wf_h = 46.0f32;
-        let wf_rect = egui::Rect::from_min_max(
-            egui::pos2(lx0, rect.bottom() - wf_h),
-            egui::pos2(cx1, rect.bottom()),
-        );
         // ?
-        let vtop = rect.top() + CONTENT_PAD_T + 146.0 - 10.0 - 12.5;
-        let vbot = rect.bottom() - CONTENT_PAD_B - 10.0 - 12.5;
+        // 歌词整体下移量（波纹频谱移除后底部空出；先下移20、再整体上移10 → 净下移10px）
+        let lyric_drop = 10.0f32;
+        let vtop = rect.top() + CONTENT_PAD_T + 146.0 - 10.0 - 12.5 + lyric_drop;
+        let vbot = rect.bottom() - CONTENT_PAD_B - 10.0 - 12.5 + lyric_drop;
         let lyric_rect = egui::Rect::from_min_max(egui::pos2(lx0, vtop), egui::pos2(cx1, vbot));
         let view_h = (vbot - vtop).max(row_h);
         let rows = ((view_h / row_h).floor() as i32).max(1);
         let grid_top = vtop + (view_h - rows as f32 * row_h) * 0.5;
         let anchor = (rows - 1) as f32 * 0.5;
         let center_y = grid_top + anchor * row_h;
-        if self.cfg.water_spectrum {
-            let wf_fill = egui::Rect::from_min_max(
-                egui::pos2(wf_rect.left(), wf_rect.top()),
-                egui::pos2(rect.right(), rect.bottom()),
-            );
-            let wf_r = self.cfg.radius.min(rect.height() * 0.5).min(rect.width() * 0.5);
-            let wf_br = self.cfg.position.corner_radius(wf_r).se as f32;
-            self.draw_water_reflection(painter, wf_rect, wf_fill, wf_br, green, a, t);
-        }
         if let Some(ci) = cur {
             // 
             let resp = ui
@@ -9926,9 +9624,6 @@ if slots.iter().enumerate().any(|(i, v)| (v - i as f32).abs() > 0.001) {
         group_header(painter, y, "音乐");
         y += label_h;
         // 
-        row_label(painter, y, "波纹频谱", ink);
-        { let trect = tg(y); if let Some(v) = Self::draw_toggle(ui, painter, trect, self.cfg.water_spectrum, ui.id().with("tg_water_spec"), accent, a, true) { self.cfg.water_spectrum = v; changed = true; } }
-        y += row_h;
         row_label(painter, y, "换行滚动动画", ink);
         { let trect = tg(y); if let Some(v) = Self::draw_toggle(ui, painter, trect, self.cfg.roll_anim, ui.id().with("tg_roll"), accent, a, true) { self.cfg.roll_anim = v; changed = true; } }
         y += row_h;
@@ -11009,11 +10704,6 @@ static T0: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
         // 音乐页（或岛收起时仍显示迷你歌词/频谱）之外，不再驱动音频采集与频谱计算。
         let music_visible = self.expanded < 0.99
             || (self.active == Module::Music && !self.show_settings);
-        // 音频环回 + FFT 只服务于「音乐页展开态的频谱/水波」。
-        // 收起态的迷你频谱是纯正弦动画（不读音频），因此收起时完全不必采集声音——
-        // 此前只要 music_visible 就开采集，收起态即使没有频谱也一直做 FFT。
-        let spectrum_visible =
-            self.expanded >= 0.99 && self.active == Module::Music && !self.show_settings && self.cfg.spectrum;
         {
             let dt = ctx.input(|i| i.stable_dt).min(0.05);
             let target_amt = if music_present { 1.0f32 } else { 0.0 };
@@ -11029,10 +10719,6 @@ static T0: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
             //  music_amt  0fps            // amt false16.7fps CPU
             self.music_motion = (self.music_amt - target_amt).abs() >= 0.004
                 || (self.music_amt > 0.01 && self.is_playing());
-            // 告知音频采集线程「当前是否应有声音」：用于识别环回采集在长时间静音后不再吐包的卡死
-            // 并自愈重建（见 audio_meter::set_expected_playing）。真正暂停时 is_playing=false，
-            // 不会触发重建，保持空闲省电。
-            crate::audio_meter::set_expected_playing(music_present && self.is_playing() && spectrum_visible);
             // 
 if std::env::var("WINISLE_FACE").is_ok() {
                 self.music_amt = 0.0;
@@ -11044,7 +10730,6 @@ if !music_present && self.music_amt < 0.02 {
                 self.lyr_dur = 0.0;
                 self.lyr_done = false;
                 self.lyr_settled = false;
-                self.wave_onset = 0.0;
                 self.trial_start = 0.0;
                 self.trial_probe = None;
                 self.soda_full_dur = 0.0;
@@ -11446,7 +11131,6 @@ let first_song = self.trial_since.is_empty();
             self.lyr_settled = false;
             self.lyr_retry_n = 0;
             self.lyr_retry_at = Instant::now() - Duration::from_secs(10);
-            self.wave_onset = 0.0;
             self.lyr_inflight = false;
             self.cover_tex = None;
             self.pending_title = None;
@@ -11781,9 +11465,6 @@ if self.cloaked {
         }
 
         let _pf_t_pre = std::time::Instant::now();
-        // 本帧是否真的画了水波频谱由绘制阶段重新置位；避免从音乐页切到其它页后
-        // wave_active 残留为 true，导致非音乐页也一直按 60fps 重绘。
-        self.wave_active = false;
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ctx, |ui| self.draw(ui));
@@ -11823,7 +11504,6 @@ if !self.intro_done {
             && !self.show_settings
             && ((self.expanded >= 0.99 && self.active == Module::Music)
                 || collapsed_fast_music);
-        let b_wave = self.expanded > 0.99 && self.cfg.water_spectrum && self.wave_active;
         let b_drag = self.dragging || self.settle.is_some();
         let b_upd = self.upd_ver.is_some() || self.upd_checking || self.upd_busy;
         let busy = b_intro
@@ -11833,7 +11513,6 @@ if !self.intro_done {
             || b_cb
             || b_expand
             || b_music
-            || b_wave
             || b_drag
             || b_upd
             || pointer_active;
@@ -11862,8 +11541,8 @@ if !self.intro_done {
             if self.frame_last.elapsed().as_millis() >= 900 {
                 use std::io::Write as _;
                 if let Ok(mut fh) = std::fs::OpenOptions::new().create(true).append(true).open(crate::paths::file("perf.log")) {
-                    let _ = writeln!(fh, "BUSY intro={} cloak={} exit={} intrody={} cb={:.3} expand={} music={} wave={} drag={} upd={} ptr={} moving={} down={} delta={:.1},{:.1} scroll={:.1},{:.1}",
-                        b_intro,b_cloak,b_exit,b_intro_dy,self.cb_anim,b_expand,b_music,b_wave,b_drag,b_upd,pointer_active,_pd.0,_pd.1,_pd.2.x,_pd.2.y,_pd.3.x,_pd.3.y);
+                    let _ = writeln!(fh, "BUSY intro={} cloak={} exit={} intrody={} cb={:.3} expand={} music={} drag={} upd={} ptr={} moving={} down={} delta={:.1},{:.1} scroll={:.1},{:.1}",
+                        b_intro,b_cloak,b_exit,b_intro_dy,self.cb_anim,b_expand,b_music,b_drag,b_upd,pointer_active,_pd.0,_pd.1,_pd.2.x,_pd.2.y,_pd.3.x,_pd.3.y);
                 }
             }
 
@@ -11936,9 +11615,9 @@ if !self.intro_done {
                         .collect();
                     let _ = writeln!(
                         fh,
-                        "FPS={} interval={:.1}ms work={:.1}ms animating={} exp={:.3} amt={:.3} playing={} busy=[intro={} cloak={} exit={} intrody={} cb={:.3} expand={} music={} wave={} drag={} upd={}] ptr={} causes={:?}",
+                        "FPS={} interval={:.1}ms work={:.1}ms animating={} exp={:.3} amt={:.3} playing={} busy=[intro={} cloak={} exit={} intrody={} cb={:.3} expand={} music={} drag={} upd={}] ptr={} causes={:?}",
                         fr, _diag_interval_ms, _diag_work_ms, animating, self.expanded, self.music_amt, self.music.playing,
-                        b_intro,b_cloak,b_exit,b_intro_dy,self.cb_anim,b_expand,b_music,b_wave,b_drag,b_upd,pointer_active,causes
+                        b_intro,b_cloak,b_exit,b_intro_dy,self.cb_anim,b_expand,b_music,b_drag,b_upd,pointer_active,causes
                     );
                 }
             }
@@ -12667,7 +12346,6 @@ fn main() -> eframe::Result<()> {
 let open_panel = false;
 
     // 
-    crate::audio_meter::spawn();
     // CDP SMTC 
     crate::soda_now::spawn();
 
@@ -12777,3 +12455,6 @@ mod hover_gate_tests {
         assert_eq!((armed, hover), (true, true));
     }
 }
+
+
+
