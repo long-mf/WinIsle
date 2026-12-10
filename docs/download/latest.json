@@ -1,17 +1,17 @@
 {
-  "version": "1.0.0",
-  "notes": "WinIsle 1.0.0 全新版本：移除波纹频谱功能；歌词逐字与走马灯渲染优化（长歌词更顺滑）；歌词位置微调。",
-  "setup": {
-    "name": "WinIsle-Setup-1.0.0.exe",
-    "url": "download/WinIsle-Setup-1.0.0.exe",
-    "size": 6111506,
-    "sha256": "0fde3a618d9187f7dd27d3c54280d8f398f51d14d9646461f90b528c427638dc"
-  },
-  "portable": {
-    "name": "WinIsle-1.0.0-portable.zip",
-    "url": "download/WinIsle-1.0.0-portable.zip",
-    "size": 5383816,
-    "sha256": "08c22f98b7cb668b26478a1531c0de06391a11fad58296b703cc34598b1f4525"
-  },
-  "pub_date": "2026-12-09"
+    "version":  "1.0.1",
+    "notes":  "WinIsle 1.0.1：新增「黄金」模块——实时金价、今日分时走势（¥ 人民币/克 与 $ 美元/盎司一键切换），收起态显示金块图标+现价+红绿涨跌。走势线更细（1.3px）并加入自适应降采样（LTTB），时间点再密集也保持整体趋势清晰；「实时/离线」徽标与币种切换统一胶囊样式。",
+    "setup":  {
+                  "name":  "WinIsle-Setup-1.0.1.exe",
+                  "url":  "download/WinIsle-Setup-1.0.1.exe",
+                  "size":  6135621,
+                  "sha256":  "8e586e53e57590cfadb871224d8b7438dd64a77e77bdb11410a21f49b18ad578"
+              },
+    "portable":  {
+                     "name":  "WinIsle-1.0.1-portable.zip",
+                     "url":  "download/WinIsle-1.0.1-portable.zip",
+                     "size":  5421931,
+                     "sha256":  "780af1f1cb7d9f46295f3b53d813de1a15feb58f86e7857e7b68fa53c1b9f9cf"
+                 },
+    "pub_date":  "2026-12-10"
 }

@@ -16,6 +16,7 @@ mod weather;
 mod soda_now;
 mod life;
 mod note;
+mod stock;
 
 use eframe::egui;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -52,6 +53,7 @@ const CW_LYRICS: f32 = 200.0;
 const CW_FACE: f32 = 48.0;
 const CW_CLOCK: f32 = 36.0; // HH:MM 兜底宽度（实际按文字实测自适应，含秒）
 const CW_WEATHER: f32 = 90.0;
+const CW_GOLD: f32 = 112.0; // 收起态黄金槽兜底宽度（金块图标 + 现价 + 涨跌幅）
 /// 
 const FACE_EYE_GAP_REDUCE: f32 = 2.0;
 const CB_EDGE: f32 = 5.0;
@@ -950,6 +952,7 @@ enum Module {
     Reminder,
     Weather,
     Life,
+    Stock,
 }
 
 impl Module {
@@ -962,6 +965,7 @@ fn rail_idx(self) -> f32 {
             Module::Reminder => 3.0,
             Module::Weather => 4.0,
             Module::Life => 5.0,
+            Module::Stock => 6.0,
             _ => 0.0,
         }
     }
@@ -977,6 +981,7 @@ enum DbgView {
     Reminder,
     Weather,
     Life,
+    Stock,
 }
 
 /// `data/todo.json`
@@ -1571,6 +1576,8 @@ struct IslandApp {
     w_type_w: f32,
     /// 时间文本实测宽度（含秒/不含秒按实际格式）：时间槽宽只包住文字，避免固定槽宽裁字或留白。
     w_clock_w: f32,
+    /// 收起态黄金槽实测宽度（金块图标 + 现价 + 涨跌幅）。
+    w_gold_w: f32,
     /// ?0..11.2 
     w_scroll_vis: f32,
     /// 
@@ -1596,6 +1603,9 @@ struct IslandApp {
     w_search_inflight: bool,
     w_search_last_edit: Instant,
     w_search_last_query: String,
+
+    /// 股市/黄金模块状态
+    stock: stock::Stock,
     // =====  =====
     /// ?/ ?/ ?data/todo.json
     todos: Vec<Todo>,
@@ -1793,6 +1803,7 @@ let (r, cov, settled) = if light {
             Some("reminder") => Some(DbgView::Reminder),
             Some("weather") => Some(DbgView::Weather),
             Some("life") => Some(DbgView::Life),
+            Some("stock") => Some(DbgView::Stock),
             _ => None,
         };
         // /
@@ -1968,6 +1979,7 @@ let (r, cov, settled) = if light {
             w_data,
             w_rx: None,
             w_inflight: false,
+            stock: stock::Stock::new(),
             w_last_fetch: Instant::now() - Duration::from_secs(3600),
             w_err: None,
             w_notice: String::new(),
@@ -1979,6 +1991,7 @@ let (r, cov, settled) = if light {
             w_temp_w: 18.0,
             w_type_w: 22.0,
             w_clock_w: CW_CLOCK,
+            w_gold_w: CW_GOLD,
             w_scroll_vis: 0.0,
             w_scroll_act: std::time::Instant::now() - std::time::Duration::from_secs(10),
             w_city_search: false,
@@ -2457,7 +2470,7 @@ ctx.request_repaint_after(Duration::from_millis(16));
     }
 
     fn comp_order(&self) -> Vec<(String, bool)> {
-        const KNOWN: [&str; 5] = ["spectrum", "lyrics", "face", "clock", "weather"];
+        const KNOWN: [&str; 6] = ["spectrum", "lyrics", "face", "clock", "weather", "gold"];
         let mut out: Vec<(String, bool)> = Vec::new();
         for tok in self.cfg.collapsed_layout.split(',') {
             let t = tok.trim();
@@ -2477,7 +2490,9 @@ ctx.request_repaint_after(Duration::from_millis(16));
         }
         for k in KNOWN {
             if !out.iter().any(|(x, _)| x == k) {
-                out.push((k.to_string(), false));
+                // 「黄金」作为新增模块默认开启，方便用户直接看到；其余缺省关闭。
+                let on = k == "gold";
+                out.push((k.to_string(), on));
             }
         }
         out
@@ -2499,6 +2514,7 @@ ctx.request_repaint_after(Duration::from_millis(16));
             "face" => "表情",
             "clock" => "时间",
             "weather" => "天气",
+            "gold" => "黄金",
             _ => "?",
         }
     }
@@ -2515,6 +2531,7 @@ fn comp_base_w(&self, id: &str) -> f32 {
                 self.w_clock_w.max(CW_CLOCK)
             }
             "weather" => self.weather_slot_w(),
+            "gold" => self.w_gold_w.max(CW_GOLD),
             _ => 0.0,
         }
     }
@@ -2526,6 +2543,13 @@ fn comp_base_w(&self, id: &str) -> f32 {
             "lyrics" => base * self.music_amt.clamp(0.0, 1.0),
             "weather" => {
                 if self.w_data.is_none() {
+                    0.0
+                } else {
+                    base
+                }
+            }
+            "gold" => {
+                if self.stock.data.is_none() {
                     0.0
                 } else {
                     base
@@ -4124,6 +4148,38 @@ if self.hwnd == 0 {
                 "weather" => {
                     self.draw_collapsed_weather(painter, x, x1, cy, a, t, st);
                 }
+                "gold" => {
+                    if let Some((price, pct, up)) = self.stock.collapsed_parts() {
+                        let gold = egui::Color32::from_rgba_unmultiplied(230, 180, 60, a);
+                        let ccol = if up {
+                            egui::Color32::from_rgba_unmultiplied(242, 110, 92, a)
+                        } else {
+                            egui::Color32::from_rgba_unmultiplied(52, 211, 153, a)
+                        };
+                        let icon_cx = x + 8.0;
+                        draw_nav_icon(painter, 7, egui::pos2(icon_cx, cy), 15.0, gold);
+                        let pf = bold_font(13.0);
+                        let pr = painter.text(
+                            egui::pos2(icon_cx + 11.0, cy - 0.5),
+                            egui::Align2::LEFT_CENTER,
+                            &price,
+                            pf,
+                            ccol,
+                        );
+                        let sign = if up { "+" } else { "-" };
+                        let chg = format!("{}{}%", sign, pct);
+                        let cr = painter.text(
+                            egui::pos2(pr.right() + 5.0, cy + 0.5),
+                            egui::Align2::LEFT_CENTER,
+                            &chg,
+                            egui::FontId::proportional(11.0),
+                            ccol,
+                        );
+                        // 记录实测宽度供下一帧布局使用（槽宽只包内容）。
+                        self.w_gold_w = (cr.right() - x).max(40.0) + 1.0;
+                    }
+                    ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+                }
                 "face" => {
                     let idx = self.cfg.idle_face as usize;
                     self.ensure_face_frames(ui.ctx(), idx);
@@ -5354,13 +5410,14 @@ fn draw_expanded_panel(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, pi
         );
 
         let active = self.active.rail_idx() as usize;
-        let items: [(&str, u8); 7] = [
+        let items: [(&str, u8); 8] = [
             ("音乐", 0),
             ("待办", 3),
             ("便签", 6),
             ("提醒", 4),
             ("天气", 2),
             ("生活", 5),
+            ("黄金", 7),
             ("设置", 255),
         ];
         // 左栏一屏显示 6 个模块；预占位（上下各留一条箭头槽，行高恒定不挤压）+ 自由滚动
@@ -5501,7 +5558,7 @@ fn draw_expanded_panel(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, pi
                 }
             } else if resp.clicked() {
                 self.begin_settings_exit();
-                let ni = match idx { 0 => Module::Music, 1 => Module::Todo, 2 => Module::Note, 3 => Module::Reminder, 4 => Module::Weather, _ => Module::Life };
+                let ni = match idx { 0 => Module::Music, 1 => Module::Todo, 2 => Module::Note, 3 => Module::Reminder, 4 => Module::Weather, 5 => Module::Life, 6 => Module::Stock, _ => Module::Life };
                 if ni == Module::Reminder {
                     // ?
 self.remind_dot = None;
@@ -5631,6 +5688,7 @@ if self.show_rail_update() {
                 }
                 Module::Reminder => self.draw_reminder_page(ui, &cclip, cslide, e),
                 Module::Weather => self.draw_weather_page(ui, &cclip, cslide, e),
+                Module::Stock => self.stock.draw(ui, &cclip, cslide, e, self.cfg.bg, self.cfg.radius),
             }
         }
         // 设置/搜索离开：旧页不再残留，目标页通过 switch_p 入场动画落位。
@@ -10351,6 +10409,7 @@ if let Ok(v) = std::env::var("WINISLE_IDLE_FACE") {
         self.poll_update();
         self.step_badge_anim(ctx);
         self.poll_weather();
+        self.stock.poll();
         self.poll_city_search();
         self.ensure_window(ctx, frame);
         // 待办页收起（或离开待办页）时退出编辑态，但保留 todo_input 草稿。
@@ -11412,6 +11471,7 @@ if let Some(p) = self.dbg_page {
                     DbgView::Reminder => self.active = Module::Reminder,
                     DbgView::Weather => self.active = Module::Weather,
                     DbgView::Life => self.active = Module::Life,
+                    DbgView::Stock => self.active = Module::Stock,
                 }
             }
         }
@@ -12245,6 +12305,33 @@ fn draw_nav_icon(painter: &egui::Painter, kind: u8, c: egui::Pos2, size: f32, co
                 let ly = c.y - 2.6 * f + k as f32 * 3.6 * f;
                 painter.line_segment([egui::pos2(x0 + 3.0 * f, ly), egui::pos2(x1 - 3.0 * f, ly)], egui::Stroke::new(1.1 * f, color));
             }
+        }
+        7 => {
+            // 黄金：金块（3D 金锭/金条）
+            let f = size / 24.0;
+            let cx = c.x;
+            let cy = c.y;
+            // 正面梯形（底宽顶窄）
+            let p1 = egui::pos2(cx - 6.0 * f, cy - 2.0 * f);
+            let p2 = egui::pos2(cx + 6.0 * f, cy - 2.0 * f);
+            let p3 = egui::pos2(cx + 7.8 * f, cy + 6.5 * f);
+            let p4 = egui::pos2(cx - 7.8 * f, cy + 6.5 * f);
+            painter.add(egui::Shape::line(
+                vec![p1, p2, p3, p4, p1],
+                egui::Stroke::new(1.7 * f, color),
+            ));
+            // 顶面平行四边形（右向斜，表现立体感）
+            let t2 = egui::pos2(cx - 4.2 * f, cy - 5.8 * f);
+            let t3 = egui::pos2(cx + 7.8 * f, cy - 5.8 * f);
+            painter.add(egui::Shape::line(
+                vec![p1, t2, t3, p2, p1],
+                egui::Stroke::new(1.5 * f, color),
+            ));
+            // 正面一道高光短线
+            painter.line_segment(
+                [egui::pos2(cx - 3.4 * f, cy + 1.8 * f), egui::pos2(cx + 0.8 * f, cy + 1.8 * f)],
+                egui::Stroke::new(1.2 * f, color),
+            );
         }
         _ => { painter.text(c, egui::Align2::CENTER_CENTER, "\u{E753}", icon_font(size * 1.15), color); } // Cloud
     }
