@@ -346,6 +346,8 @@ struct Config {
     edge_fade: bool,
     /// 
     side_snap: bool,
+    /// 菜单栏在展开面板中的位置：0=左（默认），1=右
+    menu_pos: u8,
     /// 
     lyric_font: f32,
     /// 
@@ -405,6 +407,8 @@ impl Default for Config {
             edge_fade: true,
             // 左右贴边吸附默认关闭（用户可在 设置 里手动开启）
             side_snap: false,
+            // 展开面板菜单栏默认在左侧
+            menu_pos: 0,
             lyric_font: 13.0,
             spectrum: true,
             collapsed_mode: 0,
@@ -491,6 +495,7 @@ impl Config {
                     "marquee" => cfg.marquee = v == "1" || v == "true",
                     "edge_fade" => cfg.edge_fade = v == "1" || v == "true",
                     "side_snap" => cfg.side_snap = v == "1" || v == "true",
+                    "menu_pos" => cfg.menu_pos = if v == "1" || v.eq_ignore_ascii_case("right") { 1 } else { 0 },
                     "lyric_font" => cfg.lyric_font = v.parse().unwrap_or(cfg.lyric_font),
                     "spectrum" => cfg.spectrum = v == "1" || v == "true",
                     "upd_seen_rail" => cfg.upd_seen_rail = v.to_string(),
@@ -539,7 +544,7 @@ if (cfg.idle_face as usize) >= FACES.len() || FACE_REMOVED[cfg.idle_face as usiz
 
     fn save(&self) {
         let text = format!(
-            "# WinIsle 配置\nposition={}\nx_frac={}\ny_frac={}\nfont={}\ndelay_ms={}\nbg={},{},{}\nalpha={}\nradius={}\nshow_seconds={}\nshow_date={}\nautostart={}\ntheme={}\nlyric_shift_ms={}\nroll_anim={}\nroll_ms={}\nchar_green={}\nmarquee={}\nedge_fade={}\nside_snap={}\nlyric_font={}\nspectrum={}\ncollapsed_mode={}\nidle_face={}\ncollapsed_layout={}\nupd_seen_rail={}\nupd_seen_collapsed={}\nupd_seen_row={}\nupd_checked_day={}\nweather_city={}\nweather_city_name={}\nweather_unit={}\nweather_show_temp={}\nweather_show_text={}\nmon_x={}\nmon_y={}\n",
+            "# WinIsle 配置\nposition={}\nx_frac={}\ny_frac={}\nfont={}\ndelay_ms={}\nbg={},{},{}\nalpha={}\nradius={}\nshow_seconds={}\nshow_date={}\nautostart={}\ntheme={}\nlyric_shift_ms={}\nroll_anim={}\nroll_ms={}\nchar_green={}\nmarquee={}\nedge_fade={}\nside_snap={}\nmenu_pos={}\nlyric_font={}\nspectrum={}\ncollapsed_mode={}\nidle_face={}\ncollapsed_layout={}\nupd_seen_rail={}\nupd_seen_collapsed={}\nupd_seen_row={}\nupd_checked_day={}\nweather_city={}\nweather_city_name={}\nweather_unit={}\nweather_show_temp={}\nweather_show_text={}\nmon_x={}\nmon_y={}\n",
             self.position.as_str(),
             self.x_frac,
             self.y_frac,
@@ -561,6 +566,7 @@ if (cfg.idle_face as usize) >= FACES.len() || FACE_REMOVED[cfg.idle_face as usiz
             self.marquee as u8,
             self.edge_fade as u8,
             self.side_snap as u8,
+            self.menu_pos,
             self.lyric_font,
             self.spectrum as u8,
             self.collapsed_mode,
@@ -5397,17 +5403,25 @@ fn draw_expanded_panel(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, pi
             });
         }
 
-        // ---- ----
-        let rail = egui::Rect::from_min_max(pill.left_top(), egui::pos2(pill.left() + rail_w, pill.bottom()));
+        // ---- 菜单栏位置：0=左(默认)，1=右；切换时平滑滑动（≈0.18s）----
+        let rail_on_right = self.cfg.menu_pos == 1;
+        let side_target = if rail_on_right { 1.0f32 } else { 0.0f32 };
+        let side_t = ui.ctx().animate_value_with_time(egui::Id::new("rail_side_anim"), side_target, 0.18);
+        let rail_left_x = pill.left() + (pill.width() - rail_w) * side_t;
+        let rail = egui::Rect::from_min_max(
+            egui::pos2(rail_left_x, pill.top()),
+            egui::pos2(rail_left_x + rail_w, pill.bottom()),
+        );
         let rail_bg = egui::Color32::from_rgba_unmultiplied(22, 23, 28, a);
-        //          // TopCenter =/=LeftCenter =RightCenter         //  nw:0
+        // 圆角只圆「贴岛体外缘」的一侧：菜单在左圆左侧、在右圆右侧，另一侧贴内容区保持直角
         let rr_pill = self.cfg.radius.min(pill.height() * 0.5).min(pill.width() * 0.5);
         let cr = self.cfg.position.corner_radius(rr_pill);
-        painter.rect_filled(
-            rail,
-            egui::CornerRadius { nw: cr.nw, ne: 0, sw: cr.sw, se: 0 },
-            rail_bg,
-        );
+        let rail_cr = if rail_on_right {
+            egui::CornerRadius { nw: 0, ne: cr.ne, sw: 0, se: cr.se }
+        } else {
+            egui::CornerRadius { nw: cr.nw, ne: 0, sw: cr.sw, se: 0 }
+        };
+        painter.rect_filled(rail, rail_cr, rail_bg);
 
         let active = self.active.rail_idx() as usize;
         let items: [(&str, u8); 8] = [
@@ -5432,16 +5446,16 @@ fn draw_expanded_panel(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, pi
         let item_h = ((area_bottom - top_y) / 6.0).max(20.0);
         let _set_y = pill.bottom() - item_h;
         let items_area = egui::Rect::from_min_max(
-            egui::pos2(pill.left(), top_y),
-            egui::pos2(pill.left() + rail_w, area_bottom),
+            egui::pos2(rail.left(), top_y),
+            egui::pos2(rail.right(), area_bottom),
         );
         // 顶部/底部箭头带（居中，预占位，恒占一条槽）
         let up_band = egui::Rect::from_min_size(
-            egui::pos2(pill.left() + 9.0, pill.top() + clock_band),
+            egui::pos2(rail.left() + 9.0, pill.top() + clock_band),
             egui::vec2(rail_w - 18.0, arrow_h),
         );
         let down_band = egui::Rect::from_min_size(
-            egui::pos2(pill.left() + 9.0, pill.bottom() - arrow_h - 1.0),
+            egui::pos2(rail.left() + 9.0, pill.bottom() - arrow_h - 1.0),
             egui::vec2(rail_w - 18.0, arrow_h),
         );
         // 连续滚动：滚轮按增量滚动（每格约 0.6 项），可任意停在中间；停手 0.12s 后吸附整行
@@ -5488,7 +5502,7 @@ fn draw_expanded_panel(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, pi
             let stt = platform::local_time();
             let mut ts = format!("{:02}:{:02}", stt.wHour, stt.wMinute);
             let fsz = if self.cfg.show_seconds { ts = format!("{}:{:02}", ts, stt.wSecond); 13.0 } else { 17.0 };
-            painter.text(egui::pos2(pill.left() + rail_w * 0.5, pill.top() + 14.0), egui::Align2::CENTER_CENTER, &ts, bold_font(fsz), egui::Color32::from_rgba_unmultiplied(233, 236, 242, a));
+            painter.text(egui::pos2(rail.left() + rail_w * 0.5, pill.top() + 14.0), egui::Align2::CENTER_CENTER, &ts, bold_font(fsz), egui::Color32::from_rgba_unmultiplied(233, 236, 242, a));
         }
 
         // 
@@ -5513,7 +5527,7 @@ fn draw_expanded_panel(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, pi
         {
             let hl_y = top_y + sel_f * item_h - rail_scroll;
             let hl_side = item_h;
-            let hl_rect = egui::Rect::from_min_size(egui::pos2(pill.left() + (rail_w - hl_side) * 0.5, hl_y), egui::vec2(hl_side, hl_side));
+            let hl_rect = egui::Rect::from_min_size(egui::pos2(rail.left() + (rail_w - hl_side) * 0.5, hl_y), egui::vec2(hl_side, hl_side));
             let hp = painter.with_clip_rect(items_area);
             hp.rect_filled(hl_rect, 10.0, egui::Color32::from_rgba_unmultiplied(52, 211, 153, (a as f32 * 0.14) as u8));
         }
@@ -5521,7 +5535,7 @@ fn draw_expanded_panel(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, pi
         let mut iy = top_y - rail_scroll;
         let rp = painter.with_clip_rect(items_area);
         for (idx, (label, icon_kind)) in items.iter().enumerate() {
-            let item = egui::Rect::from_min_size(egui::pos2(pill.left() + (rail_w - item_h) * 0.5, iy), egui::vec2(item_h, item_h));
+            let item = egui::Rect::from_min_size(egui::pos2(rail.left() + (rail_w - item_h) * 0.5, iy), egui::vec2(item_h, item_h));
             let vis = item.intersect(items_area);
             if vis.height() < 6.0 {
                 iy += item_h;
@@ -5582,7 +5596,7 @@ self.remind_dot = None;
 
 
         if false {
-            let item = egui::Rect::from_min_size(egui::pos2(pill.left() + 9.0, _set_y), egui::vec2(rail_w - 18.0, item_h - 8.0));
+            let item = egui::Rect::from_min_size(egui::pos2(rail.left() + 9.0, _set_y), egui::vec2(rail_w - 18.0, item_h - 8.0));
             if settings_active {
                 painter.rect_filled(item, 10.0, egui::Color32::from_rgba_unmultiplied(52, 211, 153, (a as f32 * 0.14) as u8));
             }
@@ -5637,8 +5651,8 @@ if self.show_rail_update() {
 
 
         let content = egui::Rect::from_min_max(
-            egui::pos2(pill.left() + rail_w, pill.top()),
-            egui::pos2(pill.right(), pill.bottom()),
+            egui::pos2(pill.left() + rail_w * (1.0 - side_t), pill.top()),
+            egui::pos2(pill.right() - rail_w * side_t, pill.bottom()),
         );
         // 设置页开合用自管平滑动画（≈150ms 收敛），保证进出设置都有可见的淡入/上滑过渡
         let sdt = ui.input(|i| i.stable_dt).clamp(0.001, 0.05);
@@ -9415,7 +9429,7 @@ let tile_h = 60.0f32;
         let face_on = self.face_mode_active();
         let comp_n = self.comp_order().len();
         let n_headers = 4usize + if face_on { 1 } else { 0 };
-        // 固定设置行：音乐 3 + 窗口 1 + 通用 2 = 6
+        // 固定设置行：音乐 2 + 窗口 2 + 通用 2 = 6（须与实际绘制的 y += row_h 次数一致）
         let n_rows = comp_n + 6;
         let mut total_h = n_headers as f32 * label_h
             + n_headers.saturating_sub(1) as f32 * group_gap
@@ -9696,6 +9710,19 @@ if slots.iter().enumerate().any(|(i, v)| (v - i as f32).abs() > 0.001) {
         y += label_h;
         row_label(painter, y, "左右吸附", ink);
         { let trect = tg(y); if let Some(v) = Self::draw_toggle(ui, painter, trect, self.cfg.side_snap, ui.id().with("tg_side_snap"), accent, a, true) { self.cfg.side_snap = v; changed = true; } }
+        y += row_h;
+        row_label(painter, y, "菜单栏位置", ink);
+        {
+            let sel = if self.cfg.menu_pos == 1 { 1 } else { 0 };
+            let srect = egui::Rect::from_min_size(
+                egui::pos2(right - 96.0, y + row_h * 0.5 - 10.0),
+                egui::vec2(96.0, 20.0),
+            );
+            if let Some(v) = Self::draw_segment(ui, painter, srect, &["左", "右"], sel, ui.id().with("seg_menu_pos"), accent, a) {
+                self.cfg.menu_pos = v as u8;
+                changed = true;
+            }
+        }
         y += row_h;
 
         // 天气不提供设置项：固定为摄氏度，收起态固定展示图标与温度。

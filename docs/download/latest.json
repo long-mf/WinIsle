@@ -1,17 +1,17 @@
 {
-    "version":  "1.0.1",
-    "notes":  "WinIsle 1.0.1：新增「黄金」模块——实时金价、今日分时走势（¥ 人民币/克 与 $ 美元/盎司一键切换），收起态显示金块图标+现价+红绿涨跌。走势线更细（1.3px）并加入自适应降采样（LTTB），时间点再密集也保持整体趋势清晰；「实时/离线」徽标与币种切换统一胶囊样式。",
-    "setup":  {
-                  "name":  "WinIsle-Setup-1.0.1.exe",
-                  "url":  "download/WinIsle-Setup-1.0.1.exe",
-                  "size":  6135621,
-                  "sha256":  "8e586e53e57590cfadb871224d8b7438dd64a77e77bdb11410a21f49b18ad578"
-              },
-    "portable":  {
-                     "name":  "WinIsle-1.0.1-portable.zip",
-                     "url":  "download/WinIsle-1.0.1-portable.zip",
-                     "size":  5421931,
-                     "sha256":  "780af1f1cb7d9f46295f3b53d813de1a15feb58f86e7857e7b68fa53c1b9f9cf"
-                 },
-    "pub_date":  "2026-12-10"
+    "version": "1.0.2",
+    "notes": "WinIsle 1.0.2：黄金模块走势图新增「2日 / 5日 / 日K / 月K / 年K」多周期切换——今日=分时走势；2日/5日=连续多日走势（历史真实收盘 + 今日真实分时，并用 PAXG 15 分钟线补全历史日内、按现货价校准）；日K=真实日线蜡烛（2006–2026 全历史，可回溯约 20 年），支持拖动平移 + 滚轮缩放；月K/年K=由日线聚合的真实 OHLC。走势线更细并保留 LTTB 自适应降采样，密集数据也清晰；「实时/离线」徽标与币种切换统一胶囊样式；人民币/美元切换时 K 线纵轴与统计同步换算。",
+    "setup": {
+        "name": "WinIsle-Setup-1.0.2.exe",
+        "url": "download/WinIsle-Setup-1.0.2.exe",
+        "size": 6152447,
+        "sha256": "57336e712f956ff2c4722588908d9d3cd160b1f6a65872090989c43660ec2c45"
+    },
+    "portable": {
+        "name": "WinIsle-1.0.2-portable.zip",
+        "url": "download/WinIsle-1.0.2-portable.zip",
+        "size": 5447638,
+        "sha256": "d19df2f8a3e98f6d7041b62c0c9a62d25d2bf78fa822c35dc2424701f71e748d"
+    },
+    "pub_date": "2026-12-11"
 }

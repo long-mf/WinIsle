@@ -24,6 +24,14 @@ const DEFAULT_FX: f64 = 7.0;
 pub const REFRESH_SECS: u64 = 1;
 /// 今日分时线刷新节拍：30s
 const SERIES_REFRESH_SECS: u64 = 30;
+/// 日K历史刷新节拍：60s（日线只在收盘后变化，盘中只为更新当日那根）
+const DAILY_REFRESH_SECS: u64 = 60;
+/// 日K 最多显示多少根蜡烛
+const KLINE_BARS: usize = 70;
+/// 多日走势（2日/5日）分钟级历史K线刷新节拍：120s
+const MD_REFRESH_SECS: u64 = 120;
+/// 多日走势拉取根数（15 分钟/根，700 根≈7.3 天）
+const MD_KLINES: usize = 700;
 
 // ============================ 数据模型 ============================
 
@@ -67,6 +75,16 @@ impl Quote {
     pub fn prev_cny_g(&self) -> f64 {
         self.prev_close / TROY_OZ_G * self.fx
     }
+}
+
+/// 一根日线（美元/盎司），来自新浪日K历史。
+#[derive(Clone)]
+pub struct DailyBar {
+    pub date: String,
+    pub open: f64,
+    pub high: f64,
+    pub low: f64,
+    pub close: f64,
 }
 
 // ============================ 缓存 ============================
@@ -245,6 +263,100 @@ pub fn fetch_intraday() -> Result<Vec<f32>, String> {
     Ok(out)
 }
 
+/// 拉取日K历史（日线 OHLC，美元/盎司）。数据源：
+/// 新浪 `GlobalFuturesService.getGlobalFuturesDailyKLine?symbol=XAU`
+/// 返回 JSONP：/*...*/ var t=([{"date":"2006-12-11","open":"624.550","high":"630.760","low":"623.350","close":"630.450",...}, ...]);
+pub fn fetch_daily() -> Result<Vec<DailyBar>, String> {
+    let body = get_text(
+        "https://stock2.finance.sina.com.cn/futures/api/jsonp.php/var%20t=/GlobalFuturesService.getGlobalFuturesDailyKLine?symbol=XAU",
+        Some("https://finance.sina.com.cn"),
+    )?;
+    let start = body.find('[').ok_or_else(|| "日K数据格式异常".to_string())?;
+    let end = body.rfind(']').ok_or_else(|| "日K数据格式异常".to_string())?;
+    if end <= start {
+        return Err("日K数据为空".into());
+    }
+    let v: serde_json::Value =
+        serde_json::from_str(&body[start..=end]).map_err(|e| format!("日K解析失败: {e}"))?;
+    let arr = v.as_array().ok_or_else(|| "日K数据缺失".to_string())?;
+    let mut out: Vec<DailyBar> = Vec::with_capacity(240);
+    for it in arr {
+        let date = it.get("date").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let num = |k: &str| it.get(k).and_then(|x| x.as_str()).and_then(|s| s.trim().parse::<f64>().ok());
+        let (Some(o), Some(h), Some(l), Some(c)) = (num("open"), num("high"), num("low"), num("close")) else {
+            continue;
+        };
+        if c.is_finite() && c > 0.0 {
+            out.push(DailyBar { date, open: o, high: h, low: l, close: c });
+        }
+    }
+    if out.len() < 2 {
+        return Err("日K无有效数据".into());
+    }
+    // 保留全部历史日线（接口约 20 年、数千根；每根仅数十字节，内存可忽略），
+    // 让日K可以拖动查看更早年份；绘制时只按当前视窗取子切片，不影响性能。
+    Ok(out)
+}
+
+// ============================ 多日走势（分钟级K线） ============================
+
+fn get_text_ua(url: &str) -> Result<String, String> {
+    let req = agent().get(url).set(
+        "User-Agent",
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
+    );
+    match req.call() {
+        Ok(resp) => resp.into_string().map_err(|e| format!("读取响应失败: {e}")),
+        Err(e) => Err(format!("网络请求失败: {e}")),
+    }
+}
+
+fn parse_binance_klines(body: &str) -> Result<Vec<(i64, f64)>, String> {
+    let v: serde_json::Value = serde_json::from_str(body).map_err(|e| format!("多日K线解析失败: {e}"))?;
+    let arr = v.as_array().ok_or_else(|| "多日K线数据缺失".to_string())?;
+    let mut out: Vec<(i64, f64)> = Vec::with_capacity(arr.len());
+    for it in arr {
+        let Some(row) = it.as_array() else { continue };
+        let ts = row
+            .get(0)
+            .and_then(|x| x.as_i64())
+            .or_else(|| row.get(0).and_then(|x| x.as_f64()).map(|f| f as i64));
+        let close = row
+            .get(4)
+            .and_then(|x| x.as_str())
+            .and_then(|s| s.trim().parse::<f64>().ok())
+            .or_else(|| row.get(4).and_then(|x| x.as_f64()));
+        if let (Some(t), Some(c)) = (ts, close) {
+            if c.is_finite() && c > 0.0 {
+                out.push((t, c));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// 拉取多日连续走势用的分钟级历史K线（15 分钟/根）。
+/// 数据源：Binance 公共行情镜像 data-api.binance.vision（PAXGUSDT=黄金代币，≈现货金价）。
+/// 新浪只提供“今日”分时、拿不到历史日内分钟，故多日连续曲线改用此源，并在绘制时校准到现货价。
+pub fn fetch_md_kline() -> Result<Vec<(i64, f64)>, String> {
+    let urls = [
+        format!("https://data-api.binance.vision/api/v3/klines?symbol=PAXGUSDT&interval=15m&limit={MD_KLINES}"),
+        format!("https://api.binance.com/api/v3/klines?symbol=PAXGUSDT&interval=15m&limit={MD_KLINES}"),
+    ];
+    let mut last_err = String::from("多日K线获取失败");
+    for url in urls.iter() {
+        match get_text_ua(url) {
+            Ok(body) => match parse_binance_klines(&body) {
+                Ok(v) if v.len() >= 2 => return Ok(v),
+                Ok(_) => last_err = "多日K线数据为空".into(),
+                Err(e) => last_err = e,
+            },
+            Err(e) => last_err = e,
+        }
+    }
+    Err(last_err)
+}
+
 // ============================ 状态 ============================
 
 pub struct Stock {
@@ -264,6 +376,24 @@ pub struct Stock {
     series_rx: Option<Receiver<Result<Vec<f32>, String>>>,
     series_inflight: bool,
     series_at: Instant,
+    /// 日线历史（美元/盎司），用于 2日/5日 走势与日K蜡烛
+    daily: Vec<DailyBar>,
+    daily_rx: Option<Receiver<Result<Vec<DailyBar>, String>>>,
+    daily_inflight: bool,
+    daily_at: Instant,
+    /// 多日连续走势用的分钟级K线：各根收盘价（PAXG/USD）+ 毫秒时间戳
+    md: Vec<(i64, f64)>,
+    md_rx: Option<Receiver<Result<Vec<(i64, f64)>, String>>>,
+    md_inflight: bool,
+    md_at: Instant,
+    /// 日K 视图：可见蜡烛根数（滚轮缩放）
+    k_view: usize,
+    /// 日K 视图：右端索引（浮点，拖动平移；<0 表示跟随最新）
+    k_right: f32,
+    /// 上次查看的周期，用于切换周期时重置视窗窗口
+    prev_period: u8,
+    /// 走势周期：0=今日分时 / 1=2日 / 2=5日 / 3=日K / 4=月K / 5=年K
+    pub period: u8,
     // 大价格 / 涨跌额“数字滚动 + 变化闪色”动画状态
     disp_amt: f64,
     disp_chg: f64,
@@ -290,6 +420,18 @@ impl Stock {
             series_rx: None,
             series_inflight: false,
             series_at: Instant::now() - Duration::from_secs(SERIES_REFRESH_SECS + 1),
+            daily: Vec::new(),
+            daily_rx: None,
+            daily_inflight: false,
+            daily_at: Instant::now() - Duration::from_secs(DAILY_REFRESH_SECS + 1),
+            md: Vec::new(),
+            md_rx: None,
+            md_inflight: false,
+            md_at: Instant::now() - Duration::from_secs(MD_REFRESH_SECS + 1),
+            k_view: std::env::var("WINISLE_STOCK_KVIEW").ok().and_then(|s| s.parse().ok()).unwrap_or(KLINE_BARS),
+            k_right: std::env::var("WINISLE_STOCK_KRIGHT").ok().and_then(|s| s.parse().ok()).unwrap_or(-1.0),
+            prev_period: 0,
+            period: std::env::var("WINISLE_STOCK_PERIOD").ok().and_then(|s| s.parse().ok()).unwrap_or(0),
             disp_amt: 0.0,
             disp_chg: 0.0,
             disp_ccy: 0,
@@ -321,6 +463,30 @@ impl Stock {
             let _ = tx.send(fetch_intraday());
         });
         self.series_rx = Some(rx);
+    }
+
+    fn start_daily(&mut self) {
+        if self.daily_inflight {
+            return;
+        }
+        self.daily_inflight = true;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(fetch_daily());
+        });
+        self.daily_rx = Some(rx);
+    }
+
+    fn start_md(&mut self) {
+        if self.md_inflight {
+            return;
+        }
+        self.md_inflight = true;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(fetch_md_kline());
+        });
+        self.md_rx = Some(rx);
     }
 
     /// 每帧由主循环调用（与 poll_weather 同型）：收结果 + 按节拍触发刷新。
@@ -372,6 +538,40 @@ impl Stock {
             }
         }
 
+        if let Some(rx) = self.daily_rx.as_ref() {
+            if let Ok(res) = rx.try_recv() {
+                self.daily_rx = None;
+                self.daily_inflight = false;
+                self.daily_at = Instant::now();
+                if let Ok(bars) = res {
+                    if bars.len() >= 2 {
+                        // 若当前视图停在最右端则跟随新数据；否则保持用户平移位置。
+                        // 注意：首次加载时旧数据为空(len=0)，不能用 len-1 判断，否则会把预设的视窗位置强制拉到最右。
+                        let old_len = self.daily.len();
+                        let follow = self.k_right < 0.0
+                            || (old_len > 0 && self.k_right >= (old_len as f32 - 1.0));
+                        self.daily = bars;
+                        if follow {
+                            self.k_right = self.daily.len() as f32;
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(rx) = self.md_rx.as_ref() {
+            if let Ok(res) = rx.try_recv() {
+                self.md_rx = None;
+                self.md_inflight = false;
+                self.md_at = Instant::now();
+                if let Ok(k) = res {
+                    if k.len() >= 2 {
+                        self.md = k;
+                    }
+                }
+            }
+        }
+
         // 行情节拍：失败时更急促重试
         let due = if self.err.is_some() {
             Duration::from_secs(2)
@@ -387,6 +587,20 @@ impl Stock {
             && self.series_at.elapsed() > Duration::from_secs(SERIES_REFRESH_SECS)
         {
             self.start_series();
+        }
+        // 日K历史节拍
+        if self.daily_rx.is_none()
+            && !self.daily_inflight
+            && self.daily_at.elapsed() > Duration::from_secs(DAILY_REFRESH_SECS)
+        {
+            self.start_daily();
+        }
+        // 多日走势（分钟级K线）节拍
+        if self.md_rx.is_none()
+            && !self.md_inflight
+            && self.md_at.elapsed() > Duration::from_secs(MD_REFRESH_SECS)
+        {
+            self.start_md();
         }
     }
 
@@ -572,14 +786,33 @@ impl Stock {
             painter.text(egui::pos2(lr.right() + 5.0, stats_y), egui::Align2::LEFT_CENTER, format!("{}{}", unit_s, fmt_money(disp, 2)), bold(12.5), ink);
         }
 
-        // --- 今日分时走势（单条曲线，Y 轴=金额，随人民币/美元切换） ---
+        // --- 走势图（周期可切换：今日分时 / 2日 / 5日 / 日K） ---
         let chart_top = stats_y + 12.0;
-        // 底栏已移除，走势图向上拉高填满内容区底部剩余空间（保留 12px 呼吸边距）。
         let chart_h = (rect.bottom() - 12.0 - chart_top).max(120.0);
         let chart = egui::Rect::from_min_size(egui::pos2(x0, chart_top), egui::vec2(x1 - x0, chart_h));
         painter.rect(chart, 9.0, mix(bg, [255, 255, 255], 0.035, a), egui::Stroke::new(1.0, card_stroke), egui::StrokeKind::Inside);
-        painter.text(egui::pos2(chart.left() + 9.0, chart.top() + 11.0), egui::Align2::LEFT_CENTER, "分时 · 今日", prop(9.5), muted2);
-        self.draw_sparkline(painter, chart, a, bg, self.ccy, q.fx);
+        self.draw_period_tabs(ui, painter, chart, a, bg);
+        // 切换周期时重置视图窗口（否则日K的缩放/平移位置会带到月K/年K）
+        if self.period != self.prev_period {
+            self.prev_period = self.period;
+            self.k_right = -1.0;
+            self.k_view = KLINE_BARS;
+        }
+        let ccy = self.ccy;
+        match self.period {
+            3 => self.draw_daily_k(ui, painter, chart, a, bg, ccy, q.fx),
+            4 => {
+                let agg = aggregate_daily(&self.daily, false);
+                draw_candles(&mut self.k_view, &mut self.k_right, ui, painter, chart, a, bg, ccy, q.fx, &agg, 1);
+            }
+            5 => {
+                let agg = aggregate_daily(&self.daily, true);
+                draw_candles(&mut self.k_view, &mut self.k_right, ui, painter, chart, a, bg, ccy, q.fx, &agg, 2);
+            }
+            1 => self.draw_multi_day(painter, chart, a, bg, ccy, q.fx, 2),
+            2 => self.draw_multi_day(painter, chart, a, bg, ccy, q.fx, 5),
+            _ => self.draw_intraday(painter, chart, a, bg, ccy, q.fx),
+        }
 
         // --- 换算条（已按用户要求移除） ---
 
@@ -627,12 +860,12 @@ impl Stock {
         }
     }
 
-    fn draw_sparkline(&self, painter: &egui::Painter, chart: egui::Rect, a: u8, bg: [u8; 3], ccy: u8, fx: f64) {
+    fn draw_intraday(&self, painter: &egui::Painter, chart: egui::Rect, a: u8, bg: [u8; 3], ccy: u8, fx: f64) {
         let amber = egui::Color32::from_rgba_unmultiplied(230, 178, 60, a);
         let muted2 = egui::Color32::from_rgba_unmultiplied(107, 113, 128, a);
         let pad_l = 8.0;
         let pad_r = 62.0; // 右侧留给 Y 轴刻度标签（金额）
-        let top = chart.top() + 18.0;
+        let top = chart.top() + 34.0;
         let bottom = chart.bottom() - 12.0;
         let left = chart.left() + pad_l;
         let right = chart.right() - pad_r;
@@ -716,6 +949,318 @@ impl Stock {
             painter.circle_filled(*last, 1.7, amber);
         }
     }
+
+    /// 周期选择胶囊（今日 / 2日 / 5日 / 日K），样式与币种切换一致。
+    fn draw_period_tabs(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, chart: egui::Rect, a: u8, bg: [u8; 3]) {
+        let labels = ["今日", "2日", "5日", "日K", "月K", "年K"];
+        let seg_w = 34.0;
+        let h = 20.0;
+        let total_w = seg_w * labels.len() as f32 + 4.0;
+        let track = egui::Rect::from_min_size(egui::pos2(chart.left() + 8.0, chart.top() + 6.0), egui::vec2(total_w, h));
+        painter.rect(track, h * 0.5, mix(bg, [255, 255, 255], 0.06, a), egui::Stroke::NONE, egui::StrokeKind::Inside);
+        let sel = self.period as f32;
+        let thumb = egui::Rect::from_min_size(
+            egui::pos2(track.left() + 2.0 + sel * seg_w, track.top() + 2.0),
+            egui::vec2(seg_w, h - 4.0),
+        );
+        painter.rect(thumb, (h - 4.0) * 0.5, mix(bg, [52, 211, 153], 0.18, a), egui::Stroke::NONE, egui::StrokeKind::Inside);
+        let mint = egui::Color32::from_rgba_unmultiplied(52, 211, 153, a);
+        let muted = egui::Color32::from_rgba_unmultiplied(150, 158, 175, a);
+        for (i, label) in labels.iter().enumerate() {
+            let seg = egui::Rect::from_min_size(
+                egui::pos2(track.left() + 2.0 + i as f32 * seg_w, track.top()),
+                egui::vec2(seg_w, h),
+            );
+            painter.text(seg.center(), egui::Align2::CENTER_CENTER, *label, prop(9.5), if i as u8 == self.period { mint } else { muted });
+            let resp = ui.interact(seg, ui.id().with(("st_period", i)), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            if resp.clicked() && self.period != i as u8 {
+                self.period = i as u8;
+                ui.ctx().request_repaint();
+            }
+        }
+    }
+
+    /// 2日 / 5日 走势：用分钟级历史K线（PAXG≈现货金）画连续曲线，末值校准到当前现货价。
+    /// 拿不到分钟级数据时，回退为「历史日收盘 + 今日分时」折线（避免空白）。
+    fn draw_multi_day(&self, painter: &egui::Painter, chart: egui::Rect, a: u8, bg: [u8; 3], ccy: u8, fx: f64, days: usize) {
+        let amber = egui::Color32::from_rgba_unmultiplied(230, 178, 60, a);
+        let muted2 = egui::Color32::from_rgba_unmultiplied(107, 113, 128, a);
+        let unit = if ccy == 0 { "¥" } else { "$" };
+        let conv = |usd_oz: f64| -> f64 { if ccy == 0 { usd_oz / TROY_OZ_G * fx } else { usd_oz } };
+        let left = chart.left() + 8.0;
+        let right = chart.right() - 62.0;
+        let top = chart.top() + 34.0;
+        let bottom = chart.bottom() - 14.0;
+        let per_day = 96usize; // 15 分钟/根 × 96 = 24h
+
+        // 1) 首选：分钟级连续K线（真正连续的曲线）
+        if self.md.len() >= 2 {
+            let want = (days * per_day).min(self.md.len()).max(2);
+            let seg = &self.md[self.md.len() - want..];
+            // 把 PAXG 末值对齐到当前现货价，消除代币溢价/贴水，保证与顶部现价一致、各周期衔接
+            let last_paxg = seg.last().map(|x| x.1).unwrap_or(0.0);
+            let factor = match (&self.data, last_paxg > 1.0) {
+                (Some(q), true) => q.price_usd / last_paxg,
+                _ => 1.0,
+            };
+            let vals: Vec<f64> = seg.iter().map(|(_, c)| conv(*c * factor)).collect();
+            let mut mx = f64::MIN;
+            let mut mn = f64::MAX;
+            for v in &vals {
+                mx = mx.max(*v);
+                mn = mn.min(*v);
+            }
+            let span = (mx - mn).max(1e-6);
+            let n = vals.len() as f32;
+            let px = |i: f32| left + (right - left) * (i / (n - 1.0));
+            let py = |v: f64| bottom - (bottom - top) * (((v - mn) / span) as f32);
+            for k in 0..=2 {
+                let f = k as f64 / 2.0;
+                let val = mn + (mx - mn) * f;
+                let y = bottom - (bottom - top) * (k as f32 / 2.0);
+                painter.line_segment([egui::pos2(left, y), egui::pos2(right, y)], egui::Stroke::new(1.0, mix(bg, [255, 255, 255], 0.06, a)));
+                painter.text(egui::pos2(chart.right() - 6.0, y), egui::Align2::RIGHT_CENTER, format!("{}{}", unit, fmt_money(val, 2)), prop(8.5), muted2);
+            }
+            // 每日分隔竖线（每 96 根 = 1 天）并在顶部标日期
+            let mut i = per_day;
+            while i < vals.len() {
+                let x = px(i as f32);
+                painter.line_segment([egui::pos2(x, top), egui::pos2(x, bottom)], egui::Stroke::new(1.0, mix(bg, [255, 255, 255], 0.05, a)));
+                painter.text(egui::pos2(x + 2.0, top + 1.0), egui::Align2::LEFT_TOP, fmt_ms_local(seg[i].0), prop(8.0), muted2);
+                i += per_day;
+            }
+            painter.text(egui::pos2(left, chart.bottom() - 4.0), egui::Align2::LEFT_BOTTOM, fmt_ms_local(seg[0].0), prop(8.0), muted2);
+            painter.text(egui::pos2(right, chart.bottom() - 4.0), egui::Align2::RIGHT_BOTTOM, "现在", prop(8.0), muted2);
+            let pts: Vec<egui::Pos2> = vals.iter().enumerate().map(|(i, v)| egui::pos2(px(i as f32), py(*v))).collect();
+            painter.add(egui::Shape::line(pts.clone(), egui::Stroke::new(1.3, amber)));
+            if let Some(last) = pts.last() {
+                painter.circle_filled(*last, 1.7, amber);
+            }
+            return;
+        }
+
+        // 2) 回退：历史日收盘 + 今日分时（旧折线逻辑，分钟级数据缺失时兜底）
+        if self.daily.is_empty() {
+            let y = (top + bottom) * 0.5;
+            painter.text(egui::pos2(chart.center().x, y), egui::Align2::CENTER_CENTER, "走势数据加载中…", prop(9.0), muted2);
+            return;
+        }
+        let b = days.min(self.daily.len());
+        let bars = &self.daily[self.daily.len() - b..];
+        let mut xy: Vec<(f32, f64)> = Vec::new();
+        for i in 0..bars.len() {
+            if i < bars.len() - 1 {
+                xy.push((i as f32 + 0.5, conv(bars[i].close)));
+            } else {
+                let s: Vec<f32> = self.series.iter().cloned().filter(|v| v.is_finite() && *v > 0.0).collect();
+                if s.len() >= 2 {
+                    let l = s.len() as f32;
+                    for (k, v) in s.iter().enumerate() {
+                        xy.push((i as f32 + (k as f32 + 0.5) / l, conv(*v as f64)));
+                    }
+                } else {
+                    xy.push((i as f32 + 0.5, conv(bars[i].close)));
+                }
+            }
+        }
+        if xy.len() < 2 {
+            return;
+        }
+        let mut mx = f64::MIN;
+        let mut mn = f64::MAX;
+        for (_, v) in &xy {
+            mx = mx.max(*v);
+            mn = mn.min(*v);
+        }
+        let span = (mx - mn).max(1e-6);
+        let domain = b as f32;
+        let px = |x: f32| left + (right - left) * (x / domain);
+        let py = |v: f64| bottom - (bottom - top) * (((v - mn) / span) as f32);
+        for k in 0..=2 {
+            let f = k as f64 / 2.0;
+            let val = mn + (mx - mn) * f;
+            let y = bottom - (bottom - top) * (k as f32 / 2.0);
+            painter.line_segment([egui::pos2(left, y), egui::pos2(right, y)], egui::Stroke::new(1.0, mix(bg, [255, 255, 255], 0.06, a)));
+            painter.text(egui::pos2(chart.right() - 6.0, y), egui::Align2::RIGHT_CENTER, format!("{}{}", unit, fmt_money(val, 2)), prop(8.5), muted2);
+        }
+        let first = bars.first().map(|b| b.date.get(5..).unwrap_or(&b.date).to_string()).unwrap_or_default();
+        painter.text(egui::pos2(left, chart.bottom() - 4.0), egui::Align2::LEFT_BOTTOM, first, prop(8.0), muted2);
+        painter.text(egui::pos2(right, chart.bottom() - 4.0), egui::Align2::RIGHT_BOTTOM, "现在", prop(8.0), muted2);
+        let pts: Vec<egui::Pos2> = xy.iter().map(|(x, v)| egui::pos2(px(*x), py(*v))).collect();
+        painter.add(egui::Shape::line(pts.clone(), egui::Stroke::new(1.3, amber)));
+        if let Some(last) = pts.last() {
+            painter.circle_filled(*last, 1.7, amber);
+        }
+    }
+
+    /// 日K 蜡烛图（真实日线 OHLC），涨红跌绿，Y 轴=金额，随人民币/美元切换。
+    fn draw_daily_k(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, chart: egui::Rect, a: u8, bg: [u8; 3], ccy: u8, fx: f64) {
+        draw_candles(&mut self.k_view, &mut self.k_right, ui, painter, chart, a, bg, ccy, fx, &self.daily, 0);
+    }
+}
+
+/// 通用蜡烛图绘制（日K / 月K / 年K 共用）：拖动平移 + 滚轮缩放。
+/// `label_mode`: 0=MM-DD(日) / 1=YYYY-MM(月) / 2=YYYY(年)。
+fn draw_candles(
+    k_view: &mut usize,
+    k_right: &mut f32,
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    chart: egui::Rect,
+    a: u8,
+    bg: [u8; 3],
+    ccy: u8,
+    fx: f64,
+    bars_all: &[DailyBar],
+    label_mode: u8,
+) {
+    let muted2 = egui::Color32::from_rgba_unmultiplied(107, 113, 128, a);
+    let coral = egui::Color32::from_rgba_unmultiplied(242, 110, 92, a);
+    let mint = egui::Color32::from_rgba_unmultiplied(52, 211, 153, a);
+    let unit = if ccy == 0 { "¥" } else { "$" };
+    let conv = |v: f32| -> f64 {
+        let usd_oz = v as f64;
+        if ccy == 0 { usd_oz / TROY_OZ_G * fx } else { usd_oz }
+    };
+    let left = chart.left() + 8.0;
+    let right = chart.right() - 62.0;
+    let top = chart.top() + 34.0;
+    let bottom = chart.bottom() - 14.0;
+    let len = bars_all.len();
+    if len < 2 {
+        let y = (top + bottom) * 0.5;
+        painter.text(egui::pos2(chart.center().x, y), egui::Align2::CENTER_CENTER, "K线数据加载中…", prop(9.0), muted2);
+        return;
+    }
+
+    // ---- 交互：拖动平移 + 滚轮缩放 ----
+    if *k_right < 0.0 || *k_right > len as f32 {
+        *k_right = len as f32;
+    }
+    let plot = egui::Rect::from_min_max(egui::pos2(left, top), egui::pos2(right, bottom));
+    let drag = ui.interact(plot, ui.id().with("st_k_drag"), egui::Sense::drag());
+    let plot_w = (right - left).max(1.0);
+    let view0 = (*k_view).clamp(10, len) as f32;
+    if drag.dragged() {
+        let dx = drag.drag_delta().x;
+        if dx.abs() > 0.0 {
+            // 拖动平移：向右拖看更早，向左拖看更新；右端索引在 [view, len] 内
+            let bars_per_px = view0 / plot_w;
+            *k_right = (*k_right - dx * bars_per_px).clamp(view0, len as f32);
+            ui.ctx().request_repaint();
+        }
+    }
+    if drag.hovered() {
+        let scroll = ui.input(|i| i.raw_scroll_delta.y);
+        if scroll.abs() > 0.1 {
+            // 滚轮缩放：上滚放大（根数变少），下滚缩小（根数变多）
+            let factor = (1.0 - scroll * 0.0015).clamp(0.75, 1.33);
+            let maxv = (len as i64).min(2500).max(10);
+            let nv = (*k_view as f32 * factor).round() as i64;
+            *k_view = nv.clamp(10, maxv) as usize;
+            let vf = *k_view as f32;
+            *k_right = (*k_right).clamp(vf, len as f32);
+            ui.ctx().request_repaint();
+        }
+    }
+
+    let view = (*k_view).clamp(2, len).max(2);
+    let end = ((*k_right).round() as usize).clamp(view, len);
+    let start = end - view;
+    let bars = &bars_all[start..end];
+    let mut mx = f64::MIN;
+    let mut mn = f64::MAX;
+    for bar in bars {
+        mx = mx.max(conv(bar.high as f32));
+        mn = mn.min(conv(bar.low as f32));
+    }
+    let span = (mx - mn).max(1e-6);
+    let n = bars.len() as f32;
+    let px = |x: f32| left + (right - left) * (x / n);
+    let py = |v: f64| bottom - (bottom - top) * (((v - mn) / span) as f32);
+    for k in 0..=2 {
+        let f = k as f64 / 2.0;
+        let val = mn + (mx - mn) * f;
+        let y = bottom - (bottom - top) * (k as f32 / 2.0);
+        painter.line_segment([egui::pos2(left, y), egui::pos2(right, y)], egui::Stroke::new(1.0, mix(bg, [255, 255, 255], 0.06, a)));
+        painter.text(egui::pos2(chart.right() - 6.0, y), egui::Align2::RIGHT_CENTER, format!("{}{}", unit, fmt_money(val, 2)), prop(8.5), muted2);
+    }
+    let bw = ((right - left) / n * 0.62).clamp(1.0, 14.0);
+    for (i, bar) in bars.iter().enumerate() {
+        let x = px(i as f32 + 0.5);
+        let up = bar.close >= bar.open;
+        let col = if up { coral } else { mint };
+        let yh = py(conv(bar.high as f32));
+        let yl = py(conv(bar.low as f32));
+        painter.line_segment([egui::pos2(x, yh), egui::pos2(x, yl)], egui::Stroke::new(1.0, col));
+        let yo = py(conv(bar.open as f32));
+        let yc = py(conv(bar.close as f32));
+        let y0 = yo.min(yc);
+        let y1 = yo.max(yc);
+        let body = egui::Rect::from_min_max(egui::pos2(x - bw * 0.5, y0), egui::pos2(x + bw * 0.5, y1.max(y0 + 1.0)));
+        painter.rect_filled(body, 1.0, col);
+    }
+    let first = bars.first().map(|b| bar_label(&b.date, label_mode)).unwrap_or_default();
+    let last = bars.last().map(|b| bar_label(&b.date, label_mode)).unwrap_or_default();
+    painter.text(egui::pos2(left, chart.bottom() - 4.0), egui::Align2::LEFT_BOTTOM, first, prop(8.0), muted2);
+    painter.text(egui::pos2(right, chart.bottom() - 4.0), egui::Align2::RIGHT_BOTTOM, last, prop(8.0), muted2);
+    // 可平移/缩放提示（仅当存在更多历史或已缩放时）
+    if len > view {
+        painter.text(egui::pos2((left + right) * 0.5, chart.bottom() - 4.0), egui::Align2::CENTER_BOTTOM, "拖动平移 · 滚轮缩放", prop(7.5), muted2);
+    }
+}
+
+/// 把日线聚合为月K / 年K 的 OHLC：open=区间首开，high/low=区间极值，close=区间末收。
+fn aggregate_daily(daily: &[DailyBar], yearly: bool) -> Vec<DailyBar> {
+    let klen = if yearly { 4usize } else { 7usize };
+    let key = |d: &str| -> String { d.get(0..klen).unwrap_or(d).to_string() };
+    let mut out: Vec<DailyBar> = Vec::new();
+    for b in daily.iter() {
+        let kb = key(&b.date);
+        if let Some(last) = out.last_mut() {
+            if key(&last.date) == kb {
+                last.high = last.high.max(b.high);
+                last.low = last.low.min(b.low);
+                last.close = b.close;
+                continue;
+            }
+        }
+        out.push(DailyBar { date: b.date.clone(), open: b.open, high: b.high, low: b.low, close: b.close });
+    }
+    out
+}
+
+/// 依模式格式化日期标签：0=MM-DD(日) / 1=YYYY-MM(月) / 2=YYYY(年)。
+fn bar_label(date: &str, mode: u8) -> String {
+    match mode {
+        1 => date.get(0..7).unwrap_or(date).to_string(),
+        2 => date.get(0..4).unwrap_or(date).to_string(),
+        _ => date.get(5..).unwrap_or(date).to_string(),
+    }
+}
+
+/// 毫秒时间戳 → 本地(UTC+8)「MM-DD HH:mm」。
+fn fmt_ms_local(ms: i64) -> String {
+    let secs = ms / 1000 + 8 * 3600;
+    let days = secs.div_euclid(86400);
+    let sod = secs.rem_euclid(86400);
+    let (_y, m, d) = civil_from_days(days);
+    format!("{:02}-{:02} {:02}:{:02}", m, d, sod / 3600, (sod % 3600) / 60)
+}
+
+/// 天数(自 1970-01-01) → (年, 月, 日)，Howard Hinnant civil_from_days 算法。
+fn civil_from_days(z0: i64) -> (i64, i64, i64) {
+    let z = z0 + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    (y, m, d)
 }
 
 /// Largest-Triangle-Three-Buckets 降采样：从 data 中挑 threshold 个最能代表整体形状的点
