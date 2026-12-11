@@ -4,7 +4,7 @@
 
 # WinIsle
 
-**把「灵动岛」带到 Windows 桌面 · 音乐 / 待办 / 便签 / 提醒 / 天气 / 生活 · 开源 · 轻量 · 原生 Rust**
+**把「灵动岛」带到 Windows 桌面 · 音乐 / 待办 / 便签 / 提醒 / 天气 / 生活 / 黄金 · 开源 · 轻量 · 原生 Rust**
 
 [![Release](https://img.shields.io/github/v/release/long-mf/WinIsle?display_name=tag&sort=semver)](https://github.com/long-mf/WinIsle/releases/latest)
 [![License](https://img.shields.io/badge/license-MIT-34d399)](LICENSE)
@@ -16,14 +16,14 @@
 </div>
 
 <div align="center">
-<img src="docs/img/site/module_music.png" width="820" alt="WinIsle 展开后的黑胶音乐岛：旋转唱片、逐字歌词与实时水波频谱">
+<img src="docs/img/site/hero.png" width="900" alt="WinIsle 当前界面：桌面顶部灵动岛（收起态显示歌名歌词、天气与时间），及音乐、黄金、天气模块">
 </div>
 
 ## 简介
 
-**WinIsle** 是一个原创、开源的 Windows 顶部「灵动岛」桌面伴侣。它常驻屏幕顶部，**收起时只是一条安静的小岛**；轻轻一展，就是你的控制中心——音乐、待办、便签、提醒、天气与生活，都在同一条小岛里随手切换，不占任务栏、不打断你手上的事。
+**WinIsle** 是一个原创、开源的 Windows 顶部「灵动岛」桌面伴侣。它常驻屏幕顶部，**收起时只是一条安静的小岛**；轻轻一展，就是你的控制中心——音乐、待办、便签、提醒、天气、生活与黄金行情，都在同一条小岛里随手切换，不占任务栏、不打断你手上的事。
 
-- **一条小岛，六个模块** — 音乐、待办、便签、提醒、天气、生活，随手切换，记忆上次停留的页面。
+- **一条小岛，七个模块** — 音乐、待办、便签、提醒、天气、生活、黄金，随手切换，记忆上次停留的页面。
 - **原生轻量** — 纯 Rust + egui/eframe 实现，无 Electron、无 WebView、无运行时依赖，单文件即可运行。
 - **丝滑顺滑** — 毛玻璃展开 / 收起、松手吸附回弹，逐字歌词高帧刷新，动画可打断、可逆。
 - **安静不打扰** — 收起态只占顶部一条，透明点击穿透，不抢焦点、不挡操作。
@@ -36,8 +36,8 @@
 平时它只是屏幕顶部一条精致的小岛，抬头就能看到正在播放的歌、天气与时间；轻触一下才展开成完整的控制中心。
 
 <div align="center">
-<img src="docs/img/site/collapsed.png" width="760" alt="WinIsle 收起态：一条顶部小岛，含实时频谱、逐字歌词、当前天气与时间">
-<br><sub>实时水波频谱 · 逐字歌词 · 当前天气 · 时间，元素都可按需开关。</sub>
+<img src="docs/img/site/collapsed.png" width="760" alt="WinIsle 收起态：一条顶部小岛，含逐字歌词、当前天气与时间">
+<br><sub>逐字歌词 · 当前天气 · 时间，元素都可按需开关。</sub>
 </div>
 
 ## 功能模块
@@ -50,6 +50,8 @@
   <img src="docs/img/site/module_reminder.png" width="256" alt="提醒模块">
   <img src="docs/img/site/module_weather.png" width="256" alt="天气模块">
   <img src="docs/img/site/module_life.png" width="256" alt="生活模块">
+  <br>
+  <img src="docs/img/site/module_gold.png" width="256" alt="黄金模块">
 </div>
 
 - **🎵 黑胶音乐岛** — 三层旋转唱片（外环 / 黑胶音纹 / 真实封面）+ 摆动唱臂，歌名歌手、进度条与上一首 / 播放暂停 / 下一首一触即达。
@@ -59,6 +61,7 @@
 - **⏰ 定时提醒** — 自定义名称、图标、重复间隔与生效时段，到点用系统通知提醒你，带一圈柔和的呼吸光晕。
 - **🌤️ 天气速览** — 折叠态常显天气，展开看逐时与多日趋势；8 种程序化动态天气图标，支持城市搜索与自动定位。
 - **🎂 生活模块** — 生日倒计时（公历 / 农历双历法、生肖星座）、纪念日（每年 / 一次性、周年），以及出差补贴（按天分档、自动累计总补贴与至今补贴）。
+- **🪙 黄金行情** — 实时金价支持人民币（¥/克）与美元（$/盎司）一键切换、汇率联动；今日分时 + 2 日 / 5 日连续走势，日 K 全历史（2006 至今）与月 K / 年 K 真实蜡烛图，拖动平移、滚轮缩放随手看。
 
 ## 贴心细节
 
@@ -116,6 +119,7 @@ src/
   main.rs        eframe App：窗口 / 动画 / 音乐模块 UI / 设置 / 待机表情
   note.rs        便签模块：便签墙 / 五色筛选 / 置顶 / 编辑器与输入管线
   life.rs        生活模块：生日倒计时 / 纪念日 / 出差补贴（含农历换算与单元测试）
+  stock.rs       黄金行情：实时金价、分时与 2·5 日走势、日 / 月 / 年 K 蜡烛图（拖动平移、滚轮缩放）
   platform.rs    Win32/DWM FFI、逐帧窗口区域、拖动命中、网易云内存读取
   smtc.rs        Windows SMTC 会话、元数据、播放控制、时间轴
   lyrics.rs      歌词 / 封面：搜索打分、YRC 逐字、LRC 解析、缓存

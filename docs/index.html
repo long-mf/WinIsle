@@ -3,11 +3,11 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>WinIsle — 桌面顶部的一条灵动小岛 · 音乐 / 待办 / 便签 / 提醒 / 天气 / 生活</title>
-<meta name="description" content="WinIsle 是常驻 Windows 屏幕顶部的灵动岛。收起是一条精致小岛，展开即控制中心——黑胶音乐、逐字歌词、待办、便签、提醒、天气与生活，随手切换。开源、免费、原生轻量。">
+<title>WinIsle — 桌面顶部的一条灵动小岛 · 音乐 / 待办 / 便签 / 提醒 / 天气 / 生活 / 黄金</title>
+<meta name="description" content="WinIsle 是常驻 Windows 屏幕顶部的灵动岛。收起是一条精致小岛，展开即控制中心——黑胶音乐、逐字歌词、待办、便签、提醒、天气、生活与黄金行情，随手切换。开源、免费、原生轻量。">
 <meta name="theme-color" content="#ffffff">
 <meta property="og:title" content="WinIsle — 桌面顶部的一条灵动小岛">
-<meta property="og:description" content="音乐、待办、便签、提醒、天气、生活，一条小岛全装下。开源 · 免费 · 原生轻量。">
+<meta property="og:description" content="音乐、待办、便签、提醒、天气、生活、黄金行情，一条小岛全装下。开源 · 免费 · 原生轻量。">
 <meta property="og:type" content="website">
 <meta property="og:image" content="https://long-mf.github.io/WinIsle/img/og_winisle.png">
 <meta name="twitter:card" content="summary_large_image">
@@ -67,15 +67,7 @@
   .hero-shot{position:relative}
   .hero-shot .glow{position:absolute;inset:-40px;background:radial-gradient(closest-side,rgba(18,165,148,.16),transparent);z-index:-1;filter:blur(6px)}
   .hero-shot .frame{position:relative;background:#fff;border:1px solid var(--line2);border-radius:24px;padding:10px;box-shadow:var(--shadow-md)}
-  .hero-shot .frame video,.hero-shot .frame img{display:block;width:100%;border-radius:15px;background:#0c1110}
-  .hero-shot .frame video{aspect-ratio:1400/760;object-fit:cover}
-  .sound-toggle{position:absolute;right:20px;bottom:20px;width:42px;height:42px;border-radius:50%;display:flex;align-items:center;justify-content:center;cursor:pointer;z-index:3;color:#eef3f1;background:rgba(12,18,16,.5);border:1px solid rgba(255,255,255,.18);backdrop-filter:blur(8px);transition:background .18s,border-color .18s,transform .18s}
-  .sound-toggle:hover{background:rgba(18,165,148,.28);border-color:rgba(18,165,148,.6);transform:translateY(-1px)}
-  .sound-toggle svg{width:19px;height:19px}
-  .sound-toggle .ico-on{display:none}
-  .sound-toggle.is-on .ico-off{display:none}
-  .sound-toggle.is-on .ico-on{display:block}
-  @media(max-width:1000px){.sound-toggle{display:none}}
+  .hero-shot .frame img{display:block;width:100%;height:auto;border-radius:15px;background:#0c1110}
 
   /* highlights */
   .highlights{border-top:1px solid var(--line);border-bottom:1px solid var(--line);background:var(--bg-soft)}
@@ -220,7 +212,7 @@
       <h1>把「灵动岛」<br>带到 <span class="hl">Windows 桌面</span></h1>
       <p class="sub">WinIsle 常驻屏幕顶部，收起是一条精致的小岛；轻轻一展，就是你的控制中心——音乐、待办、便签、提醒、天气与生活，随手切换，不打断手上的事。</p>
       <div class="cta">
-        <a class="btn btn-primary" id="btn-dl-top" href="download/WinIsle-Setup-0.1.70.exe" download>
+        <a class="btn btn-primary" id="btn-dl-top" href="download/WinIsle-Setup-1.0.2.exe" download>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
           免费下载 <span id="ver-top"></span>
         </a>
@@ -231,14 +223,7 @@
     <div class="hero-shot">
       <div class="glow"></div>
       <div class="frame">
-        <video class="hero-video" autoplay muted loop playsinline preload="metadata" poster="media/demo-music-poster.jpg" aria-label="WinIsle 黑胶音乐岛演示：黑胶唱片、逐字歌词与实时水波频谱">
-          <source src="media/demo-music.mp4?v=sound6" type="video/mp4">
-          <source src="media/demo-music.webm?v=sound6" type="video/webm">
-        </video>
-        <button class="sound-toggle" id="soundToggle" type="button" aria-label="开启声音" aria-pressed="false" title="开启声音">
-          <svg class="ico-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5h3.2L12 5.5v13l-4.8-4H4z"/><path d="M16 9.5l5 5M21 9.5l-5 5"/></svg>
-          <svg class="ico-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5h3.2L12 5.5v13l-4.8-4H4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18 6a8.5 8.5 0 0 1 0 12"/></svg>
-        </button>
+        <img src="img/site/hero.png" width="1400" height="760" alt="WinIsle 当前界面：桌面顶部灵动岛（收起态显示歌名歌词、天气与时间），及音乐、黄金、天气模块">
       </div>
     </div>
   </div>
@@ -246,7 +231,7 @@
 
 <div class="highlights">
   <div class="wrap">
-    <div class="hl-item"><div class="n">6 大模块</div><div class="t">一块小岛全装下</div><div class="d">音乐、待办、便签、提醒、天气、生活，随手切换。</div></div>
+    <div class="hl-item"><div class="n">7 大模块</div><div class="t">一块小岛全装下</div><div class="d">音乐、待办、便签、提醒、天气、生活、黄金，随手切换。</div></div>
     <div class="hl-item"><div class="n">原生轻量</div><div class="t">无 Electron，占用低</div><div class="d">原生实现、单文件运行，常驻安静不打扰。</div></div>
     <div class="hl-item"><div class="n">丝滑流畅</div><div class="t">收放与歌词不将就</div><div class="d">毛玻璃展开收起、松手吸附回弹，逐字歌词高帧刷新。</div></div>
     <div class="hl-item"><div class="n">开源免费</div><div class="t">数据只存在本地</div><div class="d">MIT 开源，配置与数据留在你的电脑里。</div></div>
@@ -269,10 +254,10 @@
         <ul class="mlist">
           <li>系统媒体控制，播放 / 切歌 / 进度一触即达</li>
           <li>网易云 / 汽水多源歌词，时间轴可微调</li>
-          <li>实时水波频谱，随节拍轻轻跳动</li>
+          <li>黑胶唱片 + 摆动唱臂，真实专辑封面随曲切换</li>
         </ul>
       </div>
-      <div class="shot"><img src="img/site/module_music.png" alt="WinIsle 黑胶音乐岛：黑胶唱片、逐字歌词与实时水波频谱"></div>
+      <div class="shot"><img src="img/site/module_music.png" alt="WinIsle 黑胶音乐岛：黑胶唱片、逐字渐绿歌词与播放控制"></div>
     </div>
 
     <div class="mrow rev">
@@ -344,6 +329,20 @@
       </div>
       <div class="shot"><img src="img/site/module_life.png" alt="WinIsle 生活模块：生日倒计时"></div>
     </div>
+
+    <div class="mrow">
+      <div class="txt">
+        <div class="mtag"><span class="mdot" style="background:var(--gold)"></span>07 · 黄金</div>
+        <h3>金价行情，一条小岛看全天走势</h3>
+        <p>实时金价支持人民币（¥/克）与美元（$/盎司）一键切换，联动实时汇率；今日分时、2 日 / 5 日连续走势，以及日 K 全历史（2006 至今）、月 K / 年 K 真实蜡烛图，拖动平移、滚轮缩放随手看。</p>
+        <ul class="mlist">
+          <li>实时金价，¥/克 与 $/盎司 一键切换</li>
+          <li>今日分时 + 2 日 / 5 日连续走势</li>
+          <li>日 K 全历史 + 月 K / 年 K 蜡烛图，可拖动、滚轮缩放</li>
+        </ul>
+      </div>
+      <div class="shot"><img src="img/site/module_gold.png" alt="WinIsle 黄金模块：实时金价与今日分时、多周期走势图"></div>
+    </div>
   </div>
 </section>
 
@@ -355,9 +354,9 @@
       <p>平时静静贴在屏幕顶部，不占任务栏、也不打断你。抬头就能看到正在播放的歌与天气时间；轻触一下，才展开成完整的控制中心。</p>
     </div>
     <div class="coll-stage">
-      <img class="coll-pill" src="img/site/collapsed.png" alt="WinIsle 收起态：一条屏幕顶部的灵动小岛，含实时水波频谱、逐字歌词、待机表情、当前天气与时间">
-      <div class="coll-caps"><span>实时水波频谱</span><span>逐字歌词</span><span>当前天气</span><span>时间</span></div>
-      <div class="coll-note">歌曲与逐字歌词、实时频谱、天气、时间等元素都能按需开关，收起时只留下你想要的那几样。</div>
+      <img class="coll-pill" src="img/site/collapsed.png" alt="WinIsle 收起态：一条屏幕顶部的灵动小岛，含逐字歌词、待机表情、当前天气与时间">
+      <div class="coll-caps"><span>逐字歌词</span><span>当前天气</span><span>时间</span></div>
+      <div class="coll-note">歌曲与逐字歌词、天气、时间等元素都能按需开关，收起时只留下你想要的那几样。</div>
     </div>
   </div>
 </section>
@@ -433,23 +432,23 @@
         <div class="line" style="font-size:12px;word-break:break-all;color:var(--muted);margin-top:4px">SHA256 <b id="sha-dl" style="font-weight:600">—</b></div>
         <div class="req">系统要求：Windows 10 / 11（x64）。安装后开机自启可选，内置自动更新，日后无需手动回官网升级。</div>
         <div class="actions">
-          <a class="btn btn-primary" id="btn-dl" href="download/WinIsle-Setup-0.1.70.exe" download>
+          <a class="btn btn-primary" id="btn-dl" href="download/WinIsle-Setup-1.0.2.exe" download>
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
             下载安装包
           </a>
-          <a class="btn btn-ghost" href="download/WinIsle-0.1.70-portable.zip" download>下载便携版 zip</a>
+          <a class="btn btn-ghost" href="download/WinIsle-1.0.2-portable.zip" download>下载便携版 zip</a>
         </div>
       </div>
       <div class="dl-side">
         <div class="opt">
           <h4>安装版 <span class="tag">推荐</span></h4>
           <p>标准安装程序，支持开机自启与桌面快捷方式，卸载干净。</p>
-          <a id="btn-setup" href="download/WinIsle-Setup-0.1.70.exe" download>下载 Setup 安装包 →</a>
+          <a id="btn-setup" href="download/WinIsle-Setup-1.0.2.exe" download>下载 Setup 安装包 →</a>
         </div>
         <div class="opt">
           <h4>免安装绿色版</h4>
           <p>压缩包解压即用，数据跟着文件夹走，适合放进 U 盘或便携使用。</p>
-          <a id="btn-portable" href="download/WinIsle-0.1.70-portable.zip" download>下载便携版 zip →</a>
+          <a id="btn-portable" href="download/WinIsle-1.0.2-portable.zip" download>下载便携版 zip →</a>
         </div>
       </div>
     </div>
@@ -490,48 +489,10 @@
     if (m.pub_date) set('date-dl', m.pub_date);
   } catch (e) {
     // 静态兜底（极少数直接双击本地文件、fetch 被浏览器拦截的情况）
-    set('ver-top', 'v0.1.70'); set('ver-badge', 'v0.1.70');
-    set('size-top', '6.1 MB'); set('size-dl', '6.1 MB'); set('date-dl', '2026-12-01');
-    set('sha-dl', '6fc29c1c0f6c6ee56503fe001eee3b706231502245579de8563aae98a259335c');
+    set('ver-top', 'v1.0.2'); set('ver-badge', 'v1.0.2');
+    set('size-top', '5.9 MB'); set('size-dl', '5.9 MB'); set('date-dl', '2026-12-11');
+    set('sha-dl', '1d081cf055d319352a3fa068892b0dffbaf1c46ecbe7864b92771310f1f45ee1');
   }
-})();
-</script>
-<script>
-(() => {
-  const v = document.querySelector('.hero-video');
-  if (!v) return;
-  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)');
-  const small  = window.matchMedia('(max-width: 1000px)');
-  const canPlay = () => !reduce.matches && !small.matches;
-  const sync = () => { if (canPlay()) v.play().catch(() => {}); else v.pause(); };
-  sync();
-  reduce.addEventListener && reduce.addEventListener('change', sync);
-  small.addEventListener && small.addEventListener('change', sync);
-  if ('IntersectionObserver' in window) {
-    new IntersectionObserver((es) => {
-      es.forEach((e) => { if (e.isIntersecting && canPlay()) v.play().catch(() => {}); else v.pause(); });
-    }, { threshold: 0.25 }).observe(v);
-  }
-  document.addEventListener('visibilitychange', () => { if (document.hidden) v.pause(); else if (canPlay()) v.play().catch(() => {}); });
-  const btn = document.getElementById('soundToggle');
-  if (btn) {
-    btn.addEventListener('click', () => {
-      v.muted = !v.muted;
-      const on = !v.muted;
-      btn.classList.toggle('is-on', on);
-      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
-      const label = on ? '关闭声音' : '开启声音';
-      btn.setAttribute('aria-label', label); btn.setAttribute('title', label);
-      if (on) v.play().catch(() => {});
-    });
-  }
-  v.addEventListener('error', () => {
-    if (btn) btn.remove();
-    const img = document.createElement('img');
-    img.src = 'img/site/module_music.png';
-    img.alt = 'WinIsle 黑胶音乐岛';
-    v.replaceWith(img);
-  });
 })();
 </script>
 </body>
