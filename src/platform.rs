@@ -79,6 +79,26 @@ extern "system" {
     fn GetFileSizeEx(hFile: isize, lpFileSize: *mut i64) -> i32;
 }
 
+#[link(name = "winmm")]
+extern "system" {
+    fn timeBeginPeriod(uPeriod: u32) -> u32;
+    fn timeEndPeriod(uPeriod: u32) -> u32;
+}
+
+/// 把系统定时器精度提升到 1ms，使 `std::thread::sleep` 的粒度足够细：
+/// 软件限帧要以稳定的 ~8~16ms 节奏出帧，默认 15.6ms 的 sleep 粒度会带来明显抖动/卡顿感。
+pub fn begin_high_res_timer() {
+    unsafe {
+        timeBeginPeriod(1);
+    }
+}
+
+pub fn end_high_res_timer() {
+    unsafe {
+        timeEndPeriod(1);
+    }
+}
+
 /// 以只读内存映射方式打开字体文件，返回进程生命周期内有效的字节切片。
 /// 字体文件只读且常驻，不需要复制到私有堆；相比 std::fs::read 可显著降低私有内存。
 /// 映射视图故意不释放（进程退出时由系统回收）；文件/映射句柄在建立视图后即可关闭。
@@ -227,6 +247,7 @@ extern "system" {
     fn CombineRgn(dst: isize, a: isize, b: isize, mode: i32) -> i32;
     fn DeleteObject(o: isize) -> i32;
     fn CreateSolidBrush(color: u32) -> isize;
+    fn GetDeviceCaps(hdc: isize, index: i32) -> i32;
 }
 
 #[link(name = "user32")]
@@ -253,6 +274,8 @@ const HTCLIENT: isize = 1;
 const HTTRANSPARENT: isize = -1;
 const VK_LBUTTON: i32 = 0x01;
 const WM_MOUSEMOVE: u32 = 0x0200;
+const WM_MOUSEWHEEL: u32 = 0x020A;
+const WM_MOUSEHWHEEL: u32 = 0x020E;
 const WM_LBUTTONDOWN: u32 = 0x0201;
 const WM_LBUTTONUP: u32 = 0x0202;
 const WM_CAPTURECHANGED: u32 = 0x0215;
@@ -315,6 +338,35 @@ static PMOVE_LAST_TICK: AtomicU32 = AtomicU32::new(0);
 static PMOVE_TIMER_ON: AtomicI32 = AtomicI32::new(0);
 const PMOVE_TIMER_ID: usize = 0x0B16;
 const PMOVE_MS: u32 = 16;
+
+// ── 高频滚轮合帧 ────────────────────────────────────────────────────
+// Windows 上每个滚轮刻度都是一条独立的 WM_MOUSEWHEEL 消息，egui-winit 对每条消息都
+// request_repaint → 整窗以数百 FPS 重绘（实测快速来回滚时约 700~760 FPS、~1ms/帧），
+// 表现为“一滚动 CPU 就飙”。request_repaint_after(16ms) 压不住，因为事件驱动的重绘
+// 会绕过该节流。这里与 WM_MOUSEMOVE 同样的思路：把 16ms 内的滚轮增量累加合并，
+// 用 SetTimer 补发一次，使 UI 仍按 ~60fps 跟手，同时避免为每条原始消息重绘整窗。
+// 增量按原始 delta 累加（不清零语义），不丢滚动量。
+static WHEEL_ACC: AtomicI32 = AtomicI32::new(0);
+static WHEEL_KEYS: AtomicUsize = AtomicUsize::new(0);
+static WHEEL_LP: AtomicIsize = AtomicIsize::new(0);
+static WHEEL_LAST_TICK: AtomicU32 = AtomicU32::new(0);
+static WHEEL_TIMER_ON: AtomicI32 = AtomicI32::new(0);
+const WHEEL_TIMER_ID: usize = 0x0B17;
+
+static HWHEEL_ACC: AtomicI32 = AtomicI32::new(0);
+static HWHEEL_KEYS: AtomicUsize = AtomicUsize::new(0);
+static HWHEEL_LP: AtomicIsize = AtomicIsize::new(0);
+static HWHEEL_LAST_TICK: AtomicU32 = AtomicU32::new(0);
+static HWHEEL_TIMER_ON: AtomicI32 = AtomicI32::new(0);
+const HWHEEL_TIMER_ID: usize = 0x0B18;
+const WHEEL_MS: u32 = 16;
+
+/// 把累加后的滚轮增量打包回 wParam 高字并交给原始 winit 窗口过程处理。
+unsafe fn forward_wheel(hwnd: HWND, msg: u32, acc: i32, keys: usize, lparam: isize) -> isize {
+    let d = acc.clamp(i16::MIN as i32, i16::MAX as i32);
+    let nw = ((((d as i16) as u16) as usize) << 16) | (keys & 0xFFFF);
+    CallWindowProcW(ORIG_ERASE, hwnd, msg, nw, lparam)
+}
 
 unsafe fn flush_pending_mouse_move(hwnd: HWND) {
     if PMOVE_VALID.swap(0, Ordering::SeqCst) != 0 {
@@ -408,6 +460,70 @@ unsafe extern "system" fn erase_wndproc(hwnd: HWND, msg: u32, wparam: usize, lpa
             KillTimer(hwnd, PMOVE_TIMER_ID);
         }
         flush_pending_mouse_move(hwnd);
+    }
+    // 高频滚轮合帧：把 16ms 内的滚轮增量累加合并，避免每条 WM_MOUSEWHEEL 都重绘整窗。
+    if msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL {
+        let is_h = msg == WM_MOUSEHWHEEL;
+        let delta = (((wparam >> 16) & 0xFFFF) as u16 as i16) as i32;
+        let keys = wparam & 0xFFFF;
+        let now = GetTickCount();
+        let acc = if is_h {
+            HWHEEL_ACC.fetch_add(delta, Ordering::SeqCst) + delta
+        } else {
+            WHEEL_ACC.fetch_add(delta, Ordering::SeqCst) + delta
+        };
+        let last = if is_h {
+            HWHEEL_LAST_TICK.load(Ordering::SeqCst)
+        } else {
+            WHEEL_LAST_TICK.load(Ordering::SeqCst)
+        };
+        let timer_on = if is_h { &HWHEEL_TIMER_ON } else { &WHEEL_TIMER_ON };
+        let timer_id = if is_h { HWHEEL_TIMER_ID } else { WHEEL_TIMER_ID };
+        if last != 0 && now.wrapping_sub(last) < WHEEL_MS {
+            // 距上次补发不足 16ms：暂存最新位置/键态，交给 SetTimer 合并补发。
+            if is_h {
+                HWHEEL_LP.store(lparam, Ordering::SeqCst);
+                HWHEEL_KEYS.store(keys, Ordering::SeqCst);
+            } else {
+                WHEEL_LP.store(lparam, Ordering::SeqCst);
+                WHEEL_KEYS.store(keys, Ordering::SeqCst);
+            }
+            if timer_on.swap(1, Ordering::SeqCst) == 0 {
+                SetTimer(hwnd, timer_id, WHEEL_MS, 0);
+            }
+            return 0;
+        }
+        // 已过 16ms 或首条：立即转发（携带此前累计的增量），并重置计数。
+        if timer_on.swap(0, Ordering::SeqCst) != 0 {
+            KillTimer(hwnd, timer_id);
+        }
+        if is_h {
+            HWHEEL_ACC.store(0, Ordering::SeqCst);
+            HWHEEL_LAST_TICK.store(now, Ordering::SeqCst);
+        } else {
+            WHEEL_ACC.store(0, Ordering::SeqCst);
+            WHEEL_LAST_TICK.store(now, Ordering::SeqCst);
+        }
+        return forward_wheel(hwnd, msg, acc, keys, lparam);
+    }
+    if msg == WM_TIMER && (wparam == WHEEL_TIMER_ID || wparam == HWHEEL_TIMER_ID) {
+        let is_h = wparam == HWHEEL_TIMER_ID;
+        let (acc, lp, keys) = if is_h {
+            HWHEEL_TIMER_ON.store(0, Ordering::SeqCst);
+            let a = HWHEEL_ACC.swap(0, Ordering::SeqCst);
+            HWHEEL_LAST_TICK.store(GetTickCount(), Ordering::SeqCst);
+            (a, HWHEEL_LP.load(Ordering::SeqCst), HWHEEL_KEYS.load(Ordering::SeqCst))
+        } else {
+            WHEEL_TIMER_ON.store(0, Ordering::SeqCst);
+            let a = WHEEL_ACC.swap(0, Ordering::SeqCst);
+            WHEEL_LAST_TICK.store(GetTickCount(), Ordering::SeqCst);
+            (a, WHEEL_LP.load(Ordering::SeqCst), WHEEL_KEYS.load(Ordering::SeqCst))
+        };
+        if acc != 0 {
+            let m = if is_h { WM_MOUSEHWHEEL } else { WM_MOUSEWHEEL };
+            return forward_wheel(hwnd, m, acc, keys, lp);
+        }
+        return 0;
     }
     // 命中测试（兜底）：岛体/面板内返回 HTCLIENT 可交互；其余返回 HTTRANSPARENT。
     // 真正的整窗跨进程穿透由后台 8ms 轮询线程通过 WS_EX_TRANSPARENT 开关（见 start_click_through_poller）。
@@ -782,6 +898,27 @@ pub fn monitor_rect_of_window(hwnd: HWND) -> Option<(i32, i32, i32, i32)> {
     unsafe {
         let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
         monitor_info_rect(hmon)
+    }
+}
+
+/// 窗口所在显示器的刷新率(Hz)。取不到时返回 0。
+/// 用窗口的 DC 问 GetDeviceCaps(VREFRESH=116)：返回的是该窗口实际所在显示器的刷新率。
+pub fn monitor_refresh_hz(hwnd: HWND) -> u32 {
+    if hwnd == 0 {
+        return 0;
+    }
+    unsafe {
+        let hdc = GetDC(hwnd);
+        if hdc == 0 {
+            return 0;
+        }
+        let hz = GetDeviceCaps(hdc, 116);
+        ReleaseDC(hwnd, hdc);
+        if hz >= 24 {
+            hz as u32
+        } else {
+            0
+        }
     }
 }
 

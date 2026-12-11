@@ -380,6 +380,9 @@ struct Config {
 
     /// 收起态是否显示天气文字，如「晴/多云」（默认不显示，维持现有收起态简洁样式）。
     weather_show_text: bool,
+
+    /// 天气下拉里收藏的城市（(key, name) 列表，按收藏顺序）。
+    weather_favs: Vec<(String, String)>,
 }
 
 impl Default for Config {
@@ -423,6 +426,7 @@ impl Default for Config {
             weather_unit: 0,
             weather_show_temp: true,
             weather_show_text: false,
+            weather_favs: Vec::new(),
         }
     }
 }
@@ -507,6 +511,21 @@ impl Config {
                     "weather_unit" => cfg.weather_unit = v.parse().unwrap_or(cfg.weather_unit),
                     "weather_show_temp" => cfg.weather_show_temp = v == "1" || v == "true",
                     "weather_show_text" => cfg.weather_show_text = v == "1" || v == "true",
+                    "weather_favs" => {
+                        cfg.weather_favs.clear();
+                        for part in v.split('|') {
+                            let part = part.trim();
+                            if part.is_empty() {
+                                continue;
+                            }
+                            let mut it = part.splitn(2, '~');
+                            let k = it.next().unwrap_or("").trim().to_string();
+                            let n = it.next().unwrap_or("").trim().to_string();
+                            if !k.is_empty() && !n.is_empty() && !cfg.weather_favs.iter().any(|(ek, _)| *ek == k) {
+                                cfg.weather_favs.push((k, n));
+                            }
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -543,8 +562,14 @@ if (cfg.idle_face as usize) >= FACES.len() || FACE_REMOVED[cfg.idle_face as usiz
     }
 
     fn save(&self) {
+        let fav_s = self
+            .weather_favs
+            .iter()
+            .map(|(k, n)| format!("{}~{}", k.replace('~', " ").replace('|', " "), n.replace('~', " ").replace('|', " ")))
+            .collect::<Vec<_>>()
+            .join("|");
         let text = format!(
-            "# WinIsle 配置\nposition={}\nx_frac={}\ny_frac={}\nfont={}\ndelay_ms={}\nbg={},{},{}\nalpha={}\nradius={}\nshow_seconds={}\nshow_date={}\nautostart={}\ntheme={}\nlyric_shift_ms={}\nroll_anim={}\nroll_ms={}\nchar_green={}\nmarquee={}\nedge_fade={}\nside_snap={}\nmenu_pos={}\nlyric_font={}\nspectrum={}\ncollapsed_mode={}\nidle_face={}\ncollapsed_layout={}\nupd_seen_rail={}\nupd_seen_collapsed={}\nupd_seen_row={}\nupd_checked_day={}\nweather_city={}\nweather_city_name={}\nweather_unit={}\nweather_show_temp={}\nweather_show_text={}\nmon_x={}\nmon_y={}\n",
+            "# WinIsle 配置\nposition={}\nx_frac={}\ny_frac={}\nfont={}\ndelay_ms={}\nbg={},{},{}\nalpha={}\nradius={}\nshow_seconds={}\nshow_date={}\nautostart={}\ntheme={}\nlyric_shift_ms={}\nroll_anim={}\nroll_ms={}\nchar_green={}\nmarquee={}\nedge_fade={}\nside_snap={}\nmenu_pos={}\nlyric_font={}\nspectrum={}\ncollapsed_mode={}\nidle_face={}\ncollapsed_layout={}\nupd_seen_rail={}\nupd_seen_collapsed={}\nupd_seen_row={}\nupd_checked_day={}\nweather_city={}\nweather_city_name={}\nweather_unit={}\nweather_show_temp={}\nweather_show_text={}\nweather_favs={}\nmon_x={}\nmon_y={}\n",
             self.position.as_str(),
             self.x_frac,
             self.y_frac,
@@ -581,6 +606,7 @@ if (cfg.idle_face as usize) >= FACES.len() || FACE_REMOVED[cfg.idle_face as usiz
             self.weather_unit,
             self.weather_show_temp as u8,
             self.weather_show_text as u8,
+            fav_s,
             self.mon_x,
             self.mon_y,
         );
@@ -1343,6 +1369,10 @@ struct IslandApp {
     region: (i32, i32, i32, i32, i32),
     /// SetWindowRgn 
     perf_region_ms: f32,
+    /// 显示器刷新率(Hz)：用于把动画/交互帧率对齐刷新率，消除 60fps-on-120Hz 的节拍抖动
+    fps_hz: u32,
+    /// 每帧目标间隔(ms)=1000/帧率，动画/交互时使用；静止时不使用
+    frame_cap_ms: u64,
     /// 
     perf_netease_ms: f32,
     /// SMTC 
@@ -1601,6 +1631,16 @@ struct IslandApp {
 
     w_city_search_anim: f32,
 
+    /// 天气城市下拉菜单是否展开，以及展开动画进度。
+    w_city_menu: bool,
+    w_city_menu_anim: f32,
+    /// 收藏城市列表滚动偏移与最近滚动时间（秒，用于滚动条淡出）
+    w_city_menu_scroll: f32,
+    w_city_menu_scroll_target: f32,
+    /// 被下拉截获、待消费的滚轮增量（避免同时滚动底层天气页）
+    w_city_menu_wheel: f32,
+    w_city_menu_scroll_t: f64,
+
     w_search_query: String,
     w_search_results: Vec<weather::CityHit>,
 
@@ -1609,6 +1649,11 @@ struct IslandApp {
     w_search_inflight: bool,
     w_search_last_edit: Instant,
     w_search_last_query: String,
+
+    /// 收藏城市的下拉里显示的实时温度（key -> (摄氏温度, 拉取时间)）。
+    w_fav_temps: std::collections::HashMap<String, (f32, Instant)>,
+    w_fav_rx: Option<std::sync::mpsc::Receiver<Vec<(String, f32)>>>,
+    w_fav_inflight: bool,
 
     /// 股市/黄金模块状态
     stock: stock::Stock,
@@ -1759,6 +1804,27 @@ impl IslandApp {
 
     fn new(tray: Option<Tray>, open_panel: bool) -> Self {
         let mut cfg = Config::load();
+        // 离屏自检用：允许通过环境变量注入收藏城市/当前城市（仅调试，不影响正常使用）。
+        if let Ok(fav) = std::env::var("WINISLE_WEATHER_FAVS") {
+            cfg.weather_favs.clear();
+            for part in fav.split('|') {
+                let mut it = part.trim().splitn(2, '~');
+                let k = it.next().unwrap_or("").trim().to_string();
+                let n = it.next().unwrap_or("").trim().to_string();
+                if !k.is_empty() && !n.is_empty() {
+                    cfg.weather_favs.push((k, n));
+                }
+            }
+        }
+        if let Ok(cur) = std::env::var("WINISLE_WEATHER_CITY") {
+            let mut it = cur.trim().splitn(2, '~');
+            let k = it.next().unwrap_or("").trim().to_string();
+            let n = it.next().unwrap_or("").trim().to_string();
+            if !k.is_empty() {
+                cfg.weather_city = k;
+                cfg.weather_city_name = n;
+            }
+        }
         // 设置页的“开机启动”开关以注册表实际状态为准，避免配置与系统不一致
         cfg.autostart = autostart_enabled();
         let (lyr_tx, lyr_req_rx) =
@@ -1858,6 +1924,8 @@ let (r, cov, settled) = if light {
             hover_armed: false,
             region: (i32::MIN, 0, 1, 1, 0),
             perf_region_ms: 0.0,
+            fps_hz: 0,
+            frame_cap_ms: 16,
             perf_netease_ms: 0.0,
             click_through: false,
             music: smtc::Track::default(),
@@ -2006,6 +2074,12 @@ let (r, cov, settled) = if light {
             w_search_focus_tries: 0,
             w_activatable_last: false,
             w_city_search_anim: 0.0,
+            w_city_menu: false,
+            w_city_menu_anim: 0.0,
+            w_city_menu_scroll: 0.0,
+            w_city_menu_scroll_target: 0.0,
+            w_city_menu_wheel: 0.0,
+            w_city_menu_scroll_t: -100.0,
             w_search_query: String::new(),
             w_search_results: Vec::new(),
             w_search_results_at: None,
@@ -2013,6 +2087,9 @@ let (r, cov, settled) = if light {
             w_search_inflight: false,
             w_search_last_edit: Instant::now(),
             w_search_last_query: String::new(),
+            w_fav_temps: std::collections::HashMap::new(),
+            w_fav_rx: None,
+            w_fav_inflight: false,
             life: crate::life::LifeState::load(),
             note: crate::note::NoteState::load(),
             ime_composing: false,
@@ -2285,6 +2362,13 @@ if std::env::var_os("WINISLE_REMIND_DOT").is_some() {
             if let RawWindowHandle::Win32(w) = handle.as_raw() {
                 self.hwnd = w.hwnd.get();
                 platform::set_main_hwnd(self.hwnd);
+                {
+                    // 采样窗口所在显示器的刷新率，供每帧限帧对齐刷新率使用
+                    let hz = platform::monitor_refresh_hz(self.hwnd);
+                    if hz >= 24 {
+                        self.fps_hz = hz.min(240);
+                    }
+                }
                 platform::make_island(self.hwnd);
                 platform::install_erase_guard(self.hwnd);
                 platform::start_click_through_poller(self.hwnd);
@@ -5699,7 +5783,7 @@ if self.show_rail_update() {
                     if ui.input(|i| i.pointer.primary_pressed()) && ui.rect_contains_pointer(cslide) {
                         platform::force_foreground(self.hwnd);
                     }
-                    crate::life::draw(ui, &cclip, cslide, e, &mut self.life);
+                    crate::life::draw(ui, &cclip, cslide, e, &mut self.life, self.cfg.bg);
                 }
                 Module::Reminder => self.draw_reminder_page(ui, &cclip, cslide, e),
                 Module::Weather => self.draw_weather_page(ui, &cclip, cslide, e),
@@ -6699,8 +6783,9 @@ if self.show_rail_update() {
         }
         painter.rect_stroke(cancel_rect, 9.0, egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(255, 255, 255, (a as f32 * 0.13) as u8)), egui::StrokeKind::Inside);
         painter.text(cancel_rect.center(), egui::Align2::CENTER_CENTER, "取消", bold_font(12.0), muted);
-        painter.rect_filled(save_rect, 9.0, accent);
-        painter.text(save_rect.center(), egui::Align2::CENTER_CENTER, "保存", bold_font(12.0), egui::Color32::from_rgb(16, 20, 24));
+        let save_hover = ui.rect_contains_pointer(save_rect);
+        painter.rect_stroke(save_rect, 9.0, egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(52, 211, 153, (a as f32 * if save_hover { 0.62 } else { 0.42 }) as u8)), egui::StrokeKind::Inside);
+        painter.text(save_rect.center(), egui::Align2::CENTER_CENTER, "保存", bold_font(12.0), accent);
         let cancel = ui.interact(cancel_rect, ui.id().with("rem_cancel"), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
         let save = ui.interact(save_rect, ui.id().with("rem_save"), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
 
@@ -7161,20 +7246,90 @@ let city = match &self.w_data {
             }
         };
         let city_rect = painter.text(egui::pos2(x0, y0 + 8.0), egui::Align2::LEFT_CENTER, &city, bold_font(16.0), ink);
-        painter.text(
-            egui::pos2(city_rect.right() + 6.0, y0 + 8.0),
-            egui::Align2::LEFT_CENTER,
-            "\u{25BE}",
-            egui::FontId::proportional(9.0),
-            muted2,
-        );
-        // 定位不准时可直接点城市名纠正（保留自动定位为默认）。
-        let city_resp = ui
-            .interact(city_rect.expand2(egui::vec2(6.0, 4.0)), ui.id().with("w_city_title"), egui::Sense::click())
+        // 城市名右侧改用向下角标：点击展开收藏城市下拉（原本是直接进搜索页的小搜索图标）。
+        let chev_c = egui::pos2(city_rect.right() + 7.0, y0 + 8.0);
+        let chev_rect = egui::Rect::from_center_size(chev_c, egui::vec2(14.0, 14.0));
+        let title_hit = city_rect.union(chev_rect).expand2(egui::vec2(4.0, 4.0));
+        let title_resp = ui
+            .interact(title_hit, ui.id().with("w_city_title"), egui::Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text("定位不准？点击选择城市");
-        if city_resp.clicked() {
-            self.open_city_search(true);
+            .on_hover_text("点击切换 / 选择收藏城市");
+        let title_hover = ui
+            .ctx()
+            .animate_bool_with_time(ui.id().with("w_city_title_hover"), title_resp.hovered() || self.w_city_menu, 0.12);
+        // 向下的实心三角角标（小、且垂直中线与城市名文字对齐）
+        let tri_c = chev_c;
+        let tw = 4.0_f32;
+        let th = 4.6_f32;
+        painter.add(egui::Shape::convex_polygon(
+            vec![
+                egui::pos2(tri_c.x - tw, tri_c.y - th * 0.5),
+                egui::pos2(tri_c.x + tw, tri_c.y - th * 0.5),
+                egui::pos2(tri_c.x, tri_c.y + th * 0.5),
+            ],
+            lerp_color(muted2, accent, title_hover),
+            egui::Stroke::NONE,
+        ));
+        if title_resp.clicked() {
+            self.w_city_menu = !self.w_city_menu;
+            if self.w_city_menu {
+                self.w_city_menu_scroll = 0.0;
+                self.w_city_menu_scroll_target = 0.0;
+            }
+        }
+
+        // 城市区右侧的收藏（五角星）按钮：点击把当前城市加入/移出下拉收藏列表。
+        let (fav_key, fav_name) = if !self.cfg.weather_city.is_empty() {
+            (
+                self.cfg.weather_city.clone(),
+                if self.cfg.weather_city_name.is_empty() { city.clone() } else { self.cfg.weather_city_name.clone() },
+            )
+        } else if let Some(w) = &self.w_data {
+            let n = if w.city.is_empty() { city.clone() } else { w.city.clone() };
+            (w.city_key.clone(), n)
+        } else {
+            (String::new(), city.clone())
+        };
+        let can_fav = !fav_key.is_empty() && fav_name != "定位中…" && !fav_name.is_empty();
+        let is_fav = can_fav && self.cfg.weather_favs.iter().any(|(k, _)| *k == fav_key);
+        let star_rect = egui::Rect::from_center_size(
+            egui::pos2(chev_rect.right() + 15.0, y0 + 8.0),
+            egui::vec2(20.0, 20.0),
+        );
+        let star_resp = ui
+            .interact(star_rect, ui.id().with("w_city_fav"), egui::Sense::click())
+            .on_hover_cursor(if can_fav { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default });
+        let star_hover = ui
+            .ctx()
+            .animate_bool_with_time(ui.id().with("w_city_fav_hover"), star_resp.hovered() && can_fav, 0.12);
+        let star_col = if !can_fav {
+            egui::Color32::from_rgba_unmultiplied(107, 113, 128, (a as f32 * 0.35) as u8)
+        } else if is_fav {
+            egui::Color32::from_rgba_unmultiplied(52, 211, 153, a)
+        } else {
+            lerp_color(muted2, egui::Color32::from_rgba_unmultiplied(52, 211, 153, a), star_hover)
+        };
+        painter.text(
+            star_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            if is_fav { "\u{E735}" } else { "\u{E734}" },
+            icon_font(13.0),
+            star_col,
+        );
+        star_resp.clone().on_hover_text(if !can_fav {
+            "定位完成后可收藏城市"
+        } else if is_fav {
+            "已收藏，点击取消"
+        } else {
+            "收藏该城市到下拉列表"
+        });
+        if star_resp.clicked() && can_fav {
+            if is_fav {
+                self.cfg.weather_favs.retain(|(k, _)| *k != fav_key);
+            } else {
+                self.cfg.weather_favs.push((fav_key.clone(), fav_name.clone()));
+            }
+            self.cfg.save();
         }
 
         //  + 
@@ -7313,6 +7468,8 @@ let city = match &self.w_data {
             if refresh_resp.clicked() {
                 self.start_weather_fetch();
             }
+            // 数据未就绪时也要能展开城市下拉（搜索/收藏不依赖天气数据）。
+            self.draw_city_menu(ui, painter, rect, x0, x1, y0, title_hit, star_rect, a, e);
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
             return;
         };
@@ -7375,6 +7532,36 @@ let city = match &self.w_data {
         let detail_h = 80.0 + ganmao_h + 4.0;
         let total_h = hourly_h + days_h + 8.0 + detail_h;
         let max_scroll = (total_h - view_h).max(0.0);
+        // 下拉展开时：指针在下拉区域内滚动，只滚下拉，不带动底层天气页
+        if self.w_city_menu || self.w_city_menu_anim > 0.01 {
+            let pw = 184.0_f32.min((x1 - x0).max(150.0));
+            let px = x0.min(x1 - pw);
+            let menu_rect = egui::Rect::from_min_max(
+                egui::pos2(px, y0 + 18.0),
+                egui::pos2(px + pw, rect.bottom()),
+            );
+            let cur_k: &str = if !self.cfg.weather_city.is_empty() {
+                self.cfg.weather_city.as_str()
+            } else {
+                self.w_data.as_ref().map(|w| w.city_key.as_str()).unwrap_or("")
+            };
+            let fav_n = self.cfg.weather_favs.iter().filter(|(k, _)| k.as_str() != cur_k).count();
+            if fav_n > 6 {
+                if let Some(ph) = ui.ctx().pointer_hover_pos() {
+                    if menu_rect.contains(ph) {
+                        let d = ui.input(|i| i.raw_scroll_delta.y);
+                        if d.abs() > 0.01 {
+                            self.w_city_menu_wheel += d;
+                            ui.ctx().input_mut(|i| {
+                                i.raw_scroll_delta = egui::Vec2::ZERO;
+                                i.smooth_scroll_delta = egui::Vec2::ZERO;
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
         let mut w_scroll_activity = false;
         // WINISLE_W_SCROLL=<px> 
         if let Ok(v) = std::env::var("WINISLE_W_SCROLL") {
@@ -7411,7 +7598,7 @@ let city = match &self.w_data {
         self.w_scroll = self.w_scroll.clamp(0.0, max_scroll);
         let w_settling = (self.w_scroll_target - self.w_scroll).abs() > 0.5;
         if (self.w_scroll_target - self.w_scroll).abs() > 0.25 {
-            ui.ctx().request_repaint();
+            ui.ctx().request_repaint_after(Duration::from_millis(5));
         }
         //  /  / 1.2 
 if w_scroll_activity {
@@ -7431,7 +7618,7 @@ if w_scroll_activity {
             self.w_scroll_vis = 1.0;
         }
         if (self.w_scroll_vis - w_want_vis).abs() > 0.005 {
-            ui.ctx().request_repaint();
+            ui.ctx().request_repaint_after(Duration::from_millis(5));
         }
         if std::env::var("WINISLE_WDBG").is_ok() {
             use std::io::Write;
@@ -7554,8 +7741,321 @@ if max_scroll > 4.0 && self.w_scroll_vis > 0.01 {
         if refresh_resp.clicked() {
             self.start_weather_fetch();
         }
+        // 收藏城市下拉（展开时绘制在最上层，含"搜索"固定行 + 收藏城市列表）。
+        self.draw_city_menu(ui, painter, rect, x0, x1, y0, title_hit, star_rect, a, e);
         //
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+    }
+
+    /// 天气城市下拉菜单：顶部固定「搜索」行，下面列出收藏城市。
+    #[allow(clippy::too_many_arguments)]
+    fn draw_city_menu(
+        &mut self,
+        ui: &mut egui::Ui,
+        painter: &egui::Painter,
+        rect: egui::Rect,
+        x0: f32,
+        x1: f32,
+        y0: f32,
+        title_hit: egui::Rect,
+        star_hit: egui::Rect,
+        a: u8,
+        e: f32,
+    ) {
+        let dt = ui.input(|i| i.stable_dt).clamp(0.001, 0.05);
+        static FORCE_OPEN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let force_open = *FORCE_OPEN.get_or_init(|| {
+            std::env::var("WINISLE_CITY_MENU").ok().as_deref() == Some("1")
+        });
+        let target = if self.w_city_menu || force_open { 1.0 } else { 0.0 };
+        let k = 1.0 - (-dt / 0.07).exp();
+        self.w_city_menu_anim += (target - self.w_city_menu_anim) * k;
+        if (target - self.w_city_menu_anim).abs() > 0.002 {
+            ui.ctx().request_repaint();
+        }
+        let anim = self.w_city_menu_anim.clamp(0.0, 1.0);
+        if anim <= 0.001 {
+            return;
+        }
+        // 拉取/刷新收藏城市温度
+        self.poll_fav_temps();
+        if self.w_city_menu || force_open {
+            self.start_fav_temps();
+        }
+        if self.w_fav_inflight || self.w_fav_rx.is_some() {
+            ui.ctx().request_repaint();
+        }
+        // 离屏自检用：注入假温度（仅调试）
+        static FAKE_TEMPS: std::sync::OnceLock<Vec<(String, f32)>> = std::sync::OnceLock::new();
+        let fake = FAKE_TEMPS.get_or_init(|| {
+            std::env::var("WINISLE_FAV_TEMPS")
+                .ok()
+                .map(|s| {
+                    s.split('|')
+                        .filter_map(|part| {
+                            let mut it = part.trim().splitn(2, '~');
+                            let k = it.next()?.trim().to_string();
+                            let t: f32 = it.next()?.trim().parse().ok()?;
+                            if k.is_empty() { None } else { Some((k, t)) }
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        });
+        for (k, t) in fake {
+            self.w_fav_temps.entry(k.clone()).or_insert((*t, Instant::now()));
+        }
+        // 离屏自检用：指定初始滚动偏移并点亮滚动条（仅调试）
+        if let Ok(s) = std::env::var("WINISLE_CITY_SCROLL") {
+            if let Ok(v) = s.trim().parse::<f32>() {
+                self.w_city_menu_scroll = v;
+                self.w_city_menu_scroll_target = v;
+                self.w_city_menu_scroll_t = ui.input(|i| i.time);
+            }
+        }
+        let clip = painter.with_clip_rect(rect);
+        let p: &egui::Painter = &clip;
+
+        let ink_base = egui::Color32::from_rgba_unmultiplied(233, 236, 242, a);
+        let muted2_base = egui::Color32::from_rgba_unmultiplied(107, 113, 128, a);
+        let accent_base = egui::Color32::from_rgba_unmultiplied(52, 211, 153, a);
+        let fade = |c: egui::Color32, f: f32| {
+            egui::Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), ((c.a() as f32) * f) as u8)
+        };
+        let ink = fade(ink_base, anim);
+        let muted2 = fade(muted2_base, anim);
+        let accent = fade(accent_base, anim);
+
+        // 面板几何：紧贴城市名下方，宽度收在内容区内。
+        let panel_w = 184.0_f32.min((x1 - x0).max(150.0));
+        let panel_x = x0.min(x1 - panel_w);
+        let panel_top = y0 + 24.0 + (1.0 - anim) * -6.0;
+        let row_h = 30.0_f32;
+        let head_h = 34.0_f32;
+        // 当前正在展示的城市不在下拉列表里重复出现
+        let cur_key: Option<String> = if !self.cfg.weather_city.is_empty() {
+            Some(self.cfg.weather_city.clone())
+        } else {
+            self.w_data.as_ref().map(|w| w.city_key.clone()).filter(|k| !k.is_empty())
+        };
+        let favs: Vec<(String, String)> = self
+            .cfg
+            .weather_favs
+            .iter()
+            .filter(|(k, _)| match &cur_key {
+                Some(c) => k != c,
+                None => true,
+            })
+            .cloned()
+            .collect();
+        let n = favs.len();
+        let content_h = if n == 0 { 26.0 } else { n as f32 * row_h };
+        let view_top = panel_top + head_h + 6.0;
+        let avail_bottom = rect.bottom() - 6.0;
+        let max_view_h = (avail_bottom - view_top).max(row_h);
+        // 列表最多显示 6 行，超出滚动（滚动条仅滚动时淡入）
+        let view_h = content_h.min(max_view_h).min(row_h * 6.0);
+        let panel_h = head_h + 6.0 + view_h + 8.0;
+        let panel = egui::Rect::from_min_size(egui::pos2(panel_x, panel_top), egui::vec2(panel_w, panel_h));
+
+        // 底色：与岛体同一档深色底，靠灰色描边勾出面板边界（按用户偏好，先看这个方案）。
+        let bg = self.cfg.bg;
+        let fill = egui::Color32::from_rgba_unmultiplied(bg[0], bg[1], bg[2], ((255.0 * anim)) as u8);
+        // 轻微下投阴影
+        p.rect_filled(panel.translate(egui::vec2(0.0, 3.0)).expand(1.0), 13.0, egui::Color32::from_rgba_unmultiplied(0, 0, 0, (70.0 * anim) as u8));
+        p.rect_filled(panel, 13.0, fill);
+        p.rect_stroke(
+            panel,
+            13.0,
+            egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(150, 158, 175, (90.0 * anim) as u8)),
+            egui::StrokeKind::Inside,
+        );
+
+        // 顶部固定「搜索」行
+        let head = egui::Rect::from_min_size(panel.min, egui::vec2(panel_w, head_h));
+        let head_resp = ui
+            .interact(head, ui.id().with("w_city_menu_search"), egui::Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let head_hover = ui
+            .ctx()
+            .animate_bool_with_time(ui.id().with("w_city_menu_search_hover"), head_resp.hovered(), 0.12);
+        if head_hover > 0.001 {
+            p.rect_filled(head.shrink2(egui::vec2(4.0, 2.0)), 9.0, egui::Color32::from_rgba_unmultiplied(52, 211, 153, (26.0 * head_hover * anim) as u8));
+        }
+        // 搜索图标（放大镜）+ 文案
+        let mag = egui::pos2(head.left() + 16.0, head.center().y);
+        let mag_col = lerp_color(muted2, accent, head_hover);
+        let r = 4.2;
+        p.circle_stroke(mag + egui::vec2(-1.0, -0.5), r, egui::Stroke::new(1.4, mag_col));
+        p.line_segment(
+            [mag + egui::vec2(-1.0, -0.5) + egui::vec2(r * 0.72, r * 0.72), mag + egui::vec2(4.0, 4.0)],
+            egui::Stroke::new(1.4, mag_col),
+        );
+        p.text(
+            egui::pos2(head.left() + 30.0, head.center().y),
+            egui::Align2::LEFT_CENTER,
+            "搜索城市",
+            egui::FontId::proportional(12.0),
+            lerp_color(ink, accent, head_hover),
+        );
+        p.text(
+            egui::pos2(head.right() - 12.0, head.center().y),
+            egui::Align2::RIGHT_CENTER,
+            "›",
+            egui::FontId::proportional(13.0),
+            muted2,
+        );
+        if head_resp.clicked() {
+            self.w_city_menu = false;
+            self.open_city_search(true);
+        }
+        // 分隔线
+        p.line_segment(
+            [egui::pos2(panel.left() + 10.0, head.bottom() + 3.0), egui::pos2(panel.right() - 10.0, head.bottom() + 3.0)],
+            egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(255, 255, 255, (18.0 * anim) as u8)),
+        );
+
+        // 收藏城市列表（可滚动；滚动条仅滚动时淡入，空闲自动隐藏）
+        let list_view = egui::Rect::from_min_size(
+            egui::pos2(panel.left() + 2.0, view_top),
+            egui::vec2(panel_w - 4.0, view_h),
+        );
+        let max_scroll = (content_h - view_h).max(0.0);
+        let now_t = ui.input(|i| i.time);
+        let wheel = std::mem::take(&mut self.w_city_menu_wheel);
+        if max_scroll > 0.0 && wheel.abs() > 0.01 {
+            self.w_city_menu_scroll_target -= wheel;
+            self.w_city_menu_scroll_t = now_t;
+        }
+        self.w_city_menu_scroll_target = self.w_city_menu_scroll_target.clamp(0.0, max_scroll);
+        let dt = ui.input(|i| i.stable_dt).clamp(0.001, 0.05);
+        let k = 1.0 - (-dt / 0.07).exp();
+        self.w_city_menu_scroll += (self.w_city_menu_scroll_target - self.w_city_menu_scroll) * k;
+        self.w_city_menu_scroll = self.w_city_menu_scroll.clamp(0.0, max_scroll);
+        let settling = (self.w_city_menu_scroll_target - self.w_city_menu_scroll).abs() > 0.5;
+        if (self.w_city_menu_scroll_target - self.w_city_menu_scroll).abs() > 0.25 {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(5));
+        }
+        let off = self.w_city_menu_scroll;
+        let lp = painter.with_clip_rect(list_view);
+
+        let mut yy = view_top - off;
+        if n == 0 {
+            p.text(
+                egui::pos2(panel.left() + 16.0, yy + 6.0),
+                egui::Align2::LEFT_TOP,
+                "暂无其他收藏城市，搜索后点 ★ 收藏",
+                egui::FontId::proportional(10.5),
+                muted2,
+            );
+        } else {
+            for (i, (key, name)) in favs.iter().enumerate() {
+                let row = egui::Rect::from_min_size(egui::pos2(panel.left() + 4.0, yy), egui::vec2(panel_w - 8.0, row_h));
+                yy += row_h;
+                if row.bottom() <= view_top + 0.5 || row.top() >= view_top + view_h - 0.5 {
+                    continue;
+                }
+                let hit = row.intersect(list_view);
+                let rr = ui
+                    .interact(hit, ui.id().with(("w_city_menu_row", i)), egui::Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                let ht = ui
+                    .ctx()
+                    .animate_bool_with_time(ui.id().with(("w_city_menu_row_hover", i)), rr.hovered(), 0.11);
+                if ht > 0.001 {
+                    lp.rect_filled(row, 8.0, egui::Color32::from_rgba_unmultiplied(52, 211, 153, (24.0 * ht * anim) as u8));
+                }
+                // 小星标
+                lp.text(
+                    egui::pos2(row.left() + 12.0, row.center().y),
+                    egui::Align2::CENTER_CENTER,
+                    "\u{E735}",
+                    icon_font(10.0),
+                    egui::Color32::from_rgba_unmultiplied(52, 211, 153, ((a as f32) * 0.85 * anim) as u8),
+                );
+                // 城市名：过长则按可用宽度截断并加省略号，右侧给温度留出间距
+                let name_font = egui::FontId::proportional(12.5);
+                let name_left = row.left() + 26.0;
+                let temp_reserve = 44.0;
+                let name_max = (row.right() - 12.0 - temp_reserve - 8.0) - name_left;
+                let mut disp = name.clone();
+                let measure = |s: &str| -> f32 {
+                    ui.fonts(|f| f.layout_no_wrap(s.to_string(), name_font.clone(), ink).size().x)
+                };
+                if measure(&disp) > name_max.max(10.0) {
+                    let mut chars: Vec<char> = name.chars().collect();
+                    while !chars.is_empty() {
+                        chars.pop();
+                        let mut s: String = chars.iter().collect();
+                        s.push('…');
+                        if measure(&s) <= name_max.max(10.0) {
+                            disp = s;
+                            break;
+                        }
+                    }
+                }
+                lp.text(
+                    egui::pos2(name_left, row.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    &disp,
+                    name_font,
+                    ink,
+                );
+                // 右侧温度（缓存/联网拉取，缺省显示破折号）
+                let temp_txt = match self.w_fav_temps.get(key) {
+                    Some((t, _)) => format!("{:.0}°", t),
+                    None => "—".to_string(),
+                };
+                lp.text(
+                    egui::pos2(row.right() - 12.0, row.center().y),
+                    egui::Align2::RIGHT_CENTER,
+                    temp_txt,
+                    egui::FontId::proportional(12.0),
+                    ink,
+                );
+                if rr.clicked() {
+                    let kk = key.clone();
+                    let nn = name.clone();
+                    self.w_city_menu = false;
+                    self.set_weather_city(&kk, &nn);
+                }
+            }
+        }
+        // 滚动条：细 2px，贴面板右侧，滚动时淡入、停止约 1.2s 后淡出
+        if max_scroll > 0.0 {
+            let idle = if settling { 0.0 } else { now_t - self.w_city_menu_scroll_t };
+            let alpha = (if idle < 1.2 { 1.0 } else { ((1.32 - idle) / 0.12).clamp(0.0, 1.0) }) as f32;
+            if alpha > 0.001 {
+                let track_x = panel.right() - 4.0;
+                let track_top = view_top + 2.0;
+                let track_bot = view_top + view_h - 2.0;
+                let track_h = (track_bot - track_top).max(1.0);
+                let thumb_h = (track_h * (view_h / content_h)).clamp(16.0, track_h);
+                let tpos = (off / max_scroll) * (track_h - thumb_h);
+                let col = egui::Color32::from_rgba_unmultiplied(255, 255, 255, (110.0 * alpha * anim) as u8);
+                lp.rect_filled(
+                    egui::Rect::from_min_size(egui::pos2(track_x, track_top + tpos), egui::vec2(2.0, thumb_h)),
+                    1.0,
+                    col,
+                );
+                if alpha < 0.999 {
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
+
+        // 点击面板外关闭（排除城市标题与收藏按钮，避免与其点击互相打架）
+        let any_click = ui.input(|i| i.pointer.any_click());
+        if self.w_city_menu && any_click {
+            let over_panel = ui.rect_contains_pointer(panel);
+            let over_title = ui.rect_contains_pointer(title_hit);
+            let over_star = ui.rect_contains_pointer(star_hit);
+            if !over_panel && !over_title && !over_star {
+                self.w_city_menu = false;
+            }
+        }
+        // 占位避免未使用告警（e 保留以便将来对齐动画）
+        let _ = e;
     }
 
     /// header+ +  tab/  + 
@@ -8036,7 +8536,7 @@ if max_scroll > 4.0 && self.w_scroll_vis > 0.01 {
         self.todo_scroll = self.todo_scroll.clamp(0.0, max_scroll);
         let settling = (self.todo_scroll_target - self.todo_scroll).abs() > 0.5;
         if (self.todo_scroll_target - self.todo_scroll).abs() > 0.25 {
-            ui.ctx().request_repaint();
+            ui.ctx().request_repaint_after(Duration::from_millis(5));
         }
         if scroll_activity {
             self.todo_scroll_act = std::time::Instant::now();
@@ -8051,7 +8551,7 @@ if max_scroll > 4.0 && self.w_scroll_vis > 0.01 {
             self.todo_scroll_vis = 1.0;
         }
         if (self.todo_scroll_vis - want_vis).abs() > 0.005 {
-            ui.ctx().request_repaint();
+            ui.ctx().request_repaint_after(Duration::from_millis(5));
         }
 
         let list_rect = egui::Rect::from_min_max(egui::pos2(rect.left(), list_top), egui::pos2(rect.right(), list_bottom));
@@ -9021,9 +9521,59 @@ fn poll_update(&mut self) {
         }
     }
 
+    /// 拉取收藏城市温度（有缓存先读缓存，缺失再联网），供下拉列表展示。
+    fn start_fav_temps(&mut self) {
+        if self.w_fav_inflight {
+            return;
+        }
+        let now = Instant::now();
+        let keys: Vec<String> = self
+            .cfg
+            .weather_favs
+            .iter()
+            .map(|(k, _)| k.clone())
+            .filter(|k| match self.w_fav_temps.get(k) {
+                Some((_, at)) => at.elapsed() > Duration::from_secs(1800),
+                None => true,
+            })
+            .collect();
+        if keys.is_empty() {
+            return;
+        }
+        self.w_fav_inflight = true;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut out: Vec<(String, f32)> = Vec::new();
+            for k in keys {
+                if let Some(w) = weather::load_cache(&k) {
+                    out.push((k, w.temp));
+                    continue;
+                }
+                if let Ok(w) = weather::fetch(&k) {
+                    out.push((k, w.temp));
+                }
+            }
+            let _ = tx.send(out);
+        });
+        self.w_fav_rx = Some(rx);
+        let _ = now;
+    }
+
+    fn poll_fav_temps(&mut self) {
+        if let Some(rx) = self.w_fav_rx.as_ref() {
+            if let Ok(list) = rx.try_recv() {
+                self.w_fav_rx = None;
+                self.w_fav_inflight = false;
+                let now = Instant::now();
+                for (k, t) in list {
+                    self.w_fav_temps.insert(k, (t, now));
+                }
+            }
+        }
+    }
+
     /// 离开设置/搜索：不保留旧页面图层，只触发目标页的入场动画，避免残影。
-    fn begin_settings_exit(&mut self) {
-        if !self.show_settings && !self.w_city_search {
+    fn begin_settings_exit(&mut self) {        if !self.show_settings && !self.w_city_search {
             return;
         }
         self.show_settings = false;
@@ -9101,13 +9651,7 @@ fn poll_update(&mut self) {
         let bt = ui
             .ctx()
             .animate_bool_with_time(ui.id().with("w_city_back_hover"), br.hovered(), 0.12);
-        painter.text(
-            back.center(),
-            egui::Align2::CENTER_CENTER,
-            "\u{2039}",
-            egui::FontId::proportional(20.0),
-            lerp_color(muted2, accent, bt),
-        );
+        paint_back_arrow(painter, back.center(), lerp_color(muted2, accent, bt));
         if br.clicked() {
             self.close_city_search();
         }
@@ -9411,7 +9955,7 @@ let clip_p = painter.with_clip_rect(full);
         let bc = egui::pos2(content.left() + CONTENT_PAD_X + back_r, content.top() + header_h * 0.5);
         let bh = egui::Rect::from_center_size(bc, egui::vec2(30.0, 30.0));
         let bresp = ui.interact(bh, ui.id().with("set_back"), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-        painter.text(bc, egui::Align2::CENTER_CENTER, "\u{E72B}", icon_font(12.5), ink); // Back
+        paint_back_arrow(painter, bc, egui::Color32::from_rgba_unmultiplied(150, 158, 175, a));
         if bresp.clicked() { self.begin_settings_exit(); }
 
         let left = content.left() + CONTENT_PAD_X;
@@ -9473,7 +10017,7 @@ if let Ok(v) = std::env::var("WINISLE_SET_SCROLL") {
         }
         let settling = (self.settings_scroll_target - self.settings_scroll).abs() > 0.5;
         if (self.settings_scroll_target - self.settings_scroll).abs() > 0.25 {
-            ui.ctx().request_repaint();
+            ui.ctx().request_repaint_after(Duration::from_millis(5));
         }
 
         if scroll_activity {
@@ -9493,7 +10037,7 @@ if let Ok(v) = std::env::var("WINISLE_SET_SCROLL") {
             self.settings_scroll_vis = 1.0;
         }
         if (self.settings_scroll_vis - want_vis).abs() > 0.005 {
-            ui.ctx().request_repaint();
+            ui.ctx().request_repaint_after(Duration::from_millis(5));
         }
         let list_rect = egui::Rect::from_min_max(
             egui::pos2(full.left(), list_top),
@@ -10340,6 +10884,33 @@ impl eframe::App for IslandApp {
 if let Ok(v) = std::env::var("WINISLE_IDLE_FACE") {
             if let Ok(n) = v.trim().parse::<u8>() {
                 self.cfg.idle_face = n;
+            }
+        }
+        // ── 软件限帧（默认 60fps 上限＝低 CPU；配合 1ms 高精度计时，帧间隔均匀不掉帧。
+        //    WINISLE_FPS_CAP 可覆盖，想更跟手可调高 90/120/240）──────
+        // 触发重绘时（滚动、逐帧动画），egui/eframe 会连续请求“尽快重绘”，令整窗重绘循环
+        // 飙到数百~上千 fps（实测滚动 530~800fps、单帧仅 1~2ms），CPU 随之升高。这里在每帧
+        // 入口把出帧节奏钉死在目标帧率上。配合 platform::begin_high_res_timer() 的 1ms 定时
+        // 精度，避免 sleep 粒度（默认 15.6ms）抖动带来的卡顿感；静止时 since 很大、不 sleep。
+        {
+            use std::sync::OnceLock;
+            // 目标帧率 = 显示器刷新率（一帧对应一次刷新，避免 60fps-on-120Hz 的节拍抖动/似掉帧）。
+            // 可用 WINISLE_FPS_CAP 覆盖；取不到刷新率时退回 60。静止时不 sleep（since 很大）。
+            static ENV_CAP: OnceLock<Option<u32>> = OnceLock::new();
+            let env_cap = *ENV_CAP.get_or_init(|| {
+                std::env::var("WINISLE_FPS_CAP")
+                    .ok()
+                    .and_then(|s| s.trim().parse::<u32>().ok())
+                    .filter(|&v| (20..=500).contains(&v))
+            });
+            // 默认按显示器刷新率出帧（120Hz→120fps），配合 vsync 均匀对齐刷新（顺且省）。
+            // WINISLE_FPS_CAP 可强制指定帧率；WINISLE_VSYNC=0 可关 vsync（不推荐：wgpu 关 vsync 会空转、尖峰更高）。
+            let base_cap = env_cap.unwrap_or(if self.fps_hz >= 24 { self.fps_hz } else { 60 });
+            self.frame_cap_ms = (1000.0_f32 / base_cap as f32).round().max(1.0) as u64;
+            let budget = std::time::Duration::from_secs_f64(1.0 / base_cap as f64);
+            let since = self.frame_last.elapsed();
+            if since < budget {
+                std::thread::sleep(budget - since);
             }
         }
         let _pf_t0 = std::time::Instant::now();
@@ -11616,7 +12187,8 @@ if !self.intro_done {
         // 这样纯静态页面（待办/生活/便签等）在两次分钟变化之间几乎不发帧。
         // 有动画/交互时仍按 16ms 跑满；天气图标、提醒等动态模块会自行 request_repaint_after。
         let target_ms: u64 = if animating {
-            16
+            // 动画/交互时按显示器刷新率出帧（如 120Hz→8ms），一帧对一次刷新，最顺且无节拍抖动。
+            self.frame_cap_ms.max(1)
         } else {
             let now_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -12254,6 +12826,20 @@ fn draw_rail_chevron(p: &egui::Painter, c: egui::Pos2, up: bool, col: egui::Colo
     p.line_segment([egui::pos2(c.x + s, y1), egui::pos2(c.x, y2)], st);
 }
 
+/// 统一的「返回」左向箭头（便签编辑页同款手绘 chevron，2 段线）。
+/// 各页面（便签编辑 / 天气搜索城市 / 生活-生日·纪念日）都调用它，保证观感一致；返回是否被点击由调用方另行 interact。
+pub(crate) fn paint_back_arrow(painter: &egui::Painter, center: egui::Pos2, color: egui::Color32) {
+    let st = egui::Stroke::new(1.7, color);
+    painter.line_segment(
+        [egui::pos2(center.x + 3.0, center.y - 6.0), egui::pos2(center.x - 3.0, center.y)],
+        st,
+    );
+    painter.line_segment(
+        [egui::pos2(center.x - 3.0, center.y), egui::pos2(center.x + 3.0, center.y + 6.0)],
+        st,
+    );
+}
+
 fn draw_nav_icon(painter: &egui::Painter, kind: u8, c: egui::Pos2, size: f32, color: egui::Color32) {
     match kind {
         // 
@@ -12464,6 +13050,9 @@ let open_panel = false;
     // CDP SMTC 
     crate::soda_now::spawn();
 
+    // 软件限帧依赖 1ms 定时精度（见 update 入口的限帧块），启动即提升系统定时器分辨率。
+    crate::platform::begin_high_res_timer();
+
     // 监控退出请求：一旦 QUIT_REQUESTED 置位，延迟 1500ms 再退出
     std::thread::spawn(|| loop {
         use std::sync::atomic::Ordering::SeqCst;
@@ -12498,7 +13087,9 @@ let open_panel = false;
             .with_visible(false),
         // 关闭 MSAA，减少 2D 界面 GPU 开销
         multisampling: 0,
-        vsync: false,
+        // 垂直同步：开启后 60fps 也能均匀对齐屏幕刷新（如 120Hz 每帧占 2 次刷新），顺且省 CPU。
+        // 默认开；WINISLE_VSYNC=0 关闭（回到按刷新率出帧的高帧率路线）。
+        vsync: std::env::var_os("WINISLE_VSYNC").map_or(true, |v| v != "0"),
         ..Default::default()
     };
     eframe::run_native(
@@ -12507,6 +13098,12 @@ let open_panel = false;
         Box::new(move |cc| {
             install_fonts(&cc.egui_ctx);
             apply_style(&cc.egui_ctx, false);
+            // 关掉 egui「控件矩形变化就立即重绘」的默认行为。滚动/动画时列表行每帧都在移动，
+            // 该开关会每帧额外触发一次“立即重绘”，把渲染循环顶到硬件上限（实测滚动时
+            // 600~700+fps，CPU 随之飙高）。本应用所有动画都自行 request_repaint_after(16ms)，
+            // 关掉后滚动稳定落在 60fps，静止时仍按分钟级休眠。
+            cc.egui_ctx
+                .memory_mut(|m| m.options.repaint_on_widget_change = false);
             let tray = Tray::new();
             Ok(Box::new(IslandApp::new(tray, open_panel)))
         }),

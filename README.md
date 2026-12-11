@@ -105,7 +105,7 @@ cargo test --release
 | 层 | 选型 |
 | --- | --- |
 | 语言 | Rust（stable） |
-| GUI | [egui](https://github.com/emilk/egui) / [eframe](https://github.com/emilk/egui/tree/master/crates/eframe) 0.31（glow / OpenGL） |
+| GUI | [egui](https://github.com/emilk/egui) / [eframe](https://github.com/emilk/egui/tree/master/crates/eframe) 0.31（wgpu） |
 | 窗口 | Win32 / DWM FFI（置顶无边框、逐帧 `SetWindowRgn` 圆角区域、拖动命中） |
 | 媒体 | Windows SMTC（`Windows.Media.Control`）+ 本地播放器内存 / CDP 读取 |
 | 托盘 | [tray-icon](https://github.com/tauri-apps/tray-icon) |

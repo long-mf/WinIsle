@@ -604,6 +604,38 @@ impl Stock {
         }
     }
 
+    /// 「较昨日 15:00（北京时间）」参考涨跌：返回 (涨跌额 USD/oz, 涨跌幅%)。
+    /// 取 15 分钟 K 线里最接近的时间点；今日未到 15:00 时用最新实时价代替。
+    fn ref_1500(&self, q: &Quote) -> Option<(f64, f64)> {
+        if self.md.len() < 2 {
+            return None;
+        }
+        let last = self.md.last()?.1;
+        if last <= 0.0 {
+            return None;
+        }
+        let factor = q.price_usd / last;
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_millis() as i64;
+        let secs = now_ms / 1000 + 8 * 3600;
+        let days = secs.div_euclid(86400);
+        let today15 = (days * 86400 + 7 * 3600) * 1000; // 北京 15:00 对应的 UTC 毫秒
+        let yest15 = today15 - 86_400_000;
+        let y = md_price_at(&self.md, yest15)? * factor;
+        if y <= 0.0 {
+            return None;
+        }
+        let today_val = if now_ms >= today15 {
+            md_price_at(&self.md, today15).map(|v| v * factor).unwrap_or(q.price_usd)
+        } else {
+            q.price_usd
+        };
+        let d = today_val - y;
+        Some((d, d / y * 100.0))
+    }
+
     pub fn is_inflight(&self) -> bool {
         self.inflight
     }
@@ -729,8 +761,10 @@ impl Stock {
         let badge_txt = if self.err.is_some() { "离线" } else { "实时" };
         self.draw_badge(painter, egui::pos2(tr.right() + 8.0, title_y), badge_txt, self.err.is_some(), a, bg);
 
-        // --- 右上角币种切换 ---
+        // --- 右上角：汇率 + 币种切换 ---
         self.draw_toggle(ui, painter, x1, title_y, a, bg);
+        // 汇率（USD/CNY）放到「¥人民币 / $美元」标签左侧
+        painter.text(egui::pos2(x1 - 108.0 - 10.0, title_y), egui::Align2::RIGHT_CENTER, format!("汇率 {:.4}", q.fx), prop(9.5), muted2);
 
         // --- 大价格（数字滚动过渡；只飘数字，不闪色） ---
         let price_y = ct + 50.0;
@@ -761,18 +795,46 @@ impl Stock {
         };
         let pr = painter.text(egui::pos2(x0, price_y), egui::Align2::LEFT_CENTER, &big, bold(31.0), amt_col);
         let ur = painter.text(egui::pos2(pr.right() + 5.0, price_y + 6.0), egui::Align2::LEFT_CENTER, unit, prop(11.5), muted);
-        if self.ccy == 0 {
-            // 汇率不再单独占一行，改在金额单位后面小字展示
-            painter.text(egui::pos2(ur.right() + 8.0, price_y + 6.0), egui::Align2::LEFT_CENTER, format!("· 汇率 {:.4}", q.fx), prop(10.0), muted2);
-        }
+        let price_left_bound = ur.right();
 
         // 涨跌（右上，与价格同基准；涨跌额同步滚动）
-        let pct = format!("{:.2}%", q.change_pct().abs());
-        let sign = if up { "▲" } else { "▼" };
-        let pct_r = painter.text(egui::pos2(x1, price_y), egui::Align2::RIGHT_CENTER, format!("({}{})", if up {"+"} else {"-"}, pct), prop(10.5), move_col);
-        painter.text(egui::pos2(pct_r.left() - 3.0, price_y), egui::Align2::RIGHT_CENTER, format!("{} {}{}", sign, if up {"+"} else {"-"}, fmt_money(self.disp_chg, 2)), bold(13.0), move_col);
+        // 今日涨跌与「较昨15:00」参考值统一字体（bold 12），不再一粗一细
+        let sgn = if up { "+" } else { "-" };
+        let chg_text = format!("{}{} ({}{:.2}%)", sgn, fmt_money(self.disp_chg, 2), sgn, q.change_pct().abs());
+        let chg_r = painter.text(egui::pos2(x1, price_y), egui::Align2::RIGHT_CENTER, chg_text, bold(12.0), move_col);
+        // 较昨15:00 参考涨跌：放在今日涨幅左侧的空白处（红涨绿跌），不占用下方统计行。
+        // 汇率已移到右上角，这里空间充足，完整显示「金额 (百分比)」；极端窄窗仍兜底为仅金额避免重叠。
+        {
+            let us = if self.ccy == 0 { "¥" } else { "$" };
+            let lw = ui.fonts(|f| f.layout("较昨15:00".to_string(), prop(9.5), muted2, 9999.0).size().x);
+            let right_limit = chg_r.left() - 14.0;
+            let avail = (right_limit - (price_left_bound + 12.0)).max(0.0);
+            match self.ref_1500(&q) {
+                Some((d, rp)) => {
+                    let ru = d >= 0.0;
+                    let rc = if ru { coral } else { mint };
+                    let dv = if self.ccy == 0 { d / TROY_OZ_G * q.fx } else { d };
+                    let rs = if ru { "+" } else { "-" };
+                    let mut rt = format!("{}{}{} ({}{:.2}%)", rs, us, fmt_money(dv.abs(), 2), rs, rp.abs());
+                    let mut rw = ui.fonts(|f| f.layout(rt.clone(), bold(12.0), muted2, 9999.0).size().x);
+                    if lw + 5.0 + rw > avail {
+                        rt = format!("{}{}{}", rs, us, fmt_money(dv.abs(), 2));
+                        rw = ui.fonts(|f| f.layout(rt.clone(), bold(12.0), muted2, 9999.0).size().x);
+                    }
+                    let total = lw + 5.0 + rw;
+                    let start_x = (right_limit - total).max(price_left_bound + 12.0);
+                    let lab = painter.text(egui::pos2(start_x, price_y), egui::Align2::LEFT_CENTER, "较昨15:00", prop(9.5), muted2);
+                    painter.text(egui::pos2(lab.right() + 5.0, price_y), egui::Align2::LEFT_CENTER, &rt, bold(12.0), rc);
+                }
+                None => {
+                    let start_x = right_limit - (lw + 5.0 + 10.0);
+                    let lab = painter.text(egui::pos2(start_x, price_y), egui::Align2::LEFT_CENTER, "较昨15:00", prop(9.5), muted2);
+                    painter.text(egui::pos2(lab.right() + 5.0, price_y), egui::Align2::LEFT_CENTER, "—", bold(12.0), muted2);
+                }
+            }
+        }
 
-        // --- 副行（国际价 / 汇率 / 较昨收）已按用户要求移除：汇率已在金额单位后展示 ---
+        // --- 副行（国际价 / 汇率 / 较昨收）已按用户要求移除：汇率已在右上角展示 ---
 
         // --- 统计一行（今开/最高/最低/昨收，单行；金额随人民币/美元切换） ---
         let stats_y = ct + 80.0;
@@ -1147,7 +1209,7 @@ fn draw_candles(
             // 拖动平移：向右拖看更早，向左拖看更新；右端索引在 [view, len] 内
             let bars_per_px = view0 / plot_w;
             *k_right = (*k_right - dx * bars_per_px).clamp(view0, len as f32);
-            ui.ctx().request_repaint();
+            ui.ctx().request_repaint_after(Duration::from_millis(5));
         }
     }
     if drag.hovered() {
@@ -1160,7 +1222,7 @@ fn draw_candles(
             *k_view = nv.clamp(10, maxv) as usize;
             let vf = *k_view as f32;
             *k_right = (*k_right).clamp(vf, len as f32);
-            ui.ctx().request_repaint();
+            ui.ctx().request_repaint_after(Duration::from_millis(5));
         }
     }
 
@@ -1261,6 +1323,27 @@ fn civil_from_days(z0: i64) -> (i64, i64, i64) {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if m <= 2 { y + 1 } else { y };
     (y, m, d)
+}
+
+/// 在 15 分钟 K 线里取最接近 ts 的收盘价（偏离超过 2 小时则视为无数据）。
+fn md_price_at(md: &[(i64, f64)], ts: i64) -> Option<f64> {
+    if md.is_empty() {
+        return None;
+    }
+    let mut best: Option<f64> = None;
+    let mut bd = i64::MAX;
+    for &(t, p) in md {
+        let d = (t - ts).abs();
+        if d < bd {
+            bd = d;
+            best = Some(p);
+        }
+    }
+    if bd <= 2 * 3600 * 1000 {
+        best
+    } else {
+        None
+    }
 }
 
 /// Largest-Triangle-Three-Buckets 降采样：从 data 中挑 threshold 个最能代表整体形状的点

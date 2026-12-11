@@ -1152,7 +1152,7 @@ fn draw_wall(ui: &mut egui::Ui, painter: &egui::Painter, rect: Rect, a: u8, st: 
     let want_vis = if scrolling { 1.0 } else { 0.0 };
     st.scroll_vis += (want_vis - st.scroll_vis) * (1.0 - (-dt / 0.12).exp());
     if scrolling {
-        ui.ctx().request_repaint();
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(5));
     }
 
     // 空状态：虚线圆角框 + 便签图标 + 提示（点击即新建，对齐原型 .empty-wall）
@@ -1333,12 +1333,11 @@ fn draw_editor(ui: &mut egui::Ui, painter: &egui::Painter, rect: Rect, a: u8, st
 
     let is_existing = st.edit_was_existing;
     let title = if is_existing { "编辑便签" } else { "新建便签" };
-    painter.text(Pos2::new(left, hd_top + hd_h * 0.5), Align2::LEFT_CENTER, title, crate::bold_font(17.0), ink);
+    painter.text(Pos2::new(left + 26.0, hd_top + hd_h * 0.5), Align2::LEFT_CENTER, title, crate::bold_font(17.0), ink);
 
-    // 右上返回箭头（‹）
-    let bx = Pos2::new(right - 10.0, hd_top + hd_h * 0.5);
-    painter.line_segment([Pos2::new(bx.x + 3.0, bx.y - 6.0), Pos2::new(bx.x - 3.0, bx.y)], Stroke::new(1.7, muted));
-    painter.line_segment([Pos2::new(bx.x - 3.0, bx.y), Pos2::new(bx.x + 3.0, bx.y + 6.0)], Stroke::new(1.7, muted));
+    // 左上返回箭头（‹）
+    let bx = Pos2::new(left + 9.0, hd_top + hd_h * 0.5);
+    crate::paint_back_arrow(painter, bx, muted);
     if ui.interact(Rect::from_center_size(bx, Vec2::new(28.0, 28.0)), ui.id().with("ed_close"), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
         st.editor_open = false;
         return;
@@ -1349,14 +1348,13 @@ fn draw_editor(ui: &mut egui::Ui, painter: &egui::Painter, rect: Rect, a: u8, st
     let gap = 8.0;
     let btn_y = rect.bottom() - pad_bottom - btn_h;
     let show_del = is_existing;
-    // 三个按钮统一尺寸、作为一组靠右对齐（与左侧「置顶」形成左右呼应）
+    // 两个按钮统一尺寸、作为一组靠右对齐（与左侧「置顶」形成左右呼应）
     let bw = 84.0;
-    let count = if show_del { 3.0 } else { 2.0 };
+    let count = if show_del { 2.0 } else { 1.0 };
     let group_w = bw * count + gap * (count - 1.0);
     let start = right - group_w;
     let del_rect = Rect::from_min_size(Pos2::new(start, btn_y), Vec2::new(bw, btn_h));
-    let cancel_rect = Rect::from_min_size(Pos2::new(start + if show_del { bw + gap } else { 0.0 }, btn_y), Vec2::new(bw, btn_h));
-    let save_rect = Rect::from_min_size(Pos2::new(start + (if show_del { 2.0 } else { 1.0 }) * (bw + gap), btn_y), Vec2::new(bw, btn_h));
+    let save_rect = Rect::from_min_size(Pos2::new(start + if show_del { bw + gap } else { 0.0 }, btn_y), Vec2::new(bw, btn_h));
     let efoot_h = 23.0;
     let efoot_top = btn_y - 10.0 - efoot_h;
     let has_strip = false; // 贴图功能暂停：编辑器不再显示图片条/添加入口
@@ -1493,13 +1491,10 @@ fn draw_editor(ui: &mut egui::Ui, painter: &egui::Painter, rect: Rect, a: u8, st
             return;
         }
     }
-    // 取消 / 保存便签
-    button(ui, painter, cancel_rect, "取消", false, a, &muted, &ink);
-    if ui.interact(cancel_rect, ui.id().with("ed_cancel"), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-        st.editor_open = false;
-        return;
-    }
-    button(ui, painter, save_rect, "保存便签", true, a, &accent, &ink);
+    // 保存便签：无填充，仅薄荷描边 + 文字（与删除按钮同款式，全局保存样式统一）
+    let sh = ui.rect_contains_pointer(save_rect);
+    painter.rect_stroke(save_rect, 10.0, Stroke::new(1.0, lay((52, 211, 153), if sh { 0.62 } else { 0.42 }, a)), StrokeKind::Inside);
+    painter.text(save_rect.center(), Align2::CENTER_CENTER, "保存便签", crate::bold_font(12.5), accent);
     if ui.interact(save_rect, ui.id().with("ed_save"), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
         st.commit_editor();
         return;
@@ -1509,25 +1504,6 @@ fn draw_editor(ui: &mut egui::Ui, painter: &egui::Painter, rect: Rect, a: u8, st
     if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         st.editor_open = false;
     }
-}
-
-fn button(ui: &mut egui::Ui, painter: &egui::Painter, rect: Rect, label: &str, filled: bool, a: u8, accent: &Color32, ink: &Color32) {
-    let hovered = ui.rect_contains_pointer(rect);
-    if filled {
-        // primary：薄荷 16% 底 + 28% 描边 + 薄荷文字（对齐原型 .btn.primary）
-        let bg = if hovered { 0.22 } else { 0.16 };
-        let ring = if hovered { 0.36 } else { 0.28 };
-        painter.rect_filled(rect, 10.0, lay((52, 211, 153), bg, a));
-        painter.rect_stroke(rect, 10.0, Stroke::new(1.0, lay((52, 211, 153), ring, a)), StrokeKind::Inside);
-        painter.text(rect.center(), Align2::CENTER_CENTER, label, crate::bold_font(12.5), *accent);
-    } else {
-        // ghost：白 5% 底 + 8% 描边 + muted 文字（对齐原型 .btn.ghost）
-        let bg = if hovered { 0.08 } else { 0.05 };
-        painter.rect_filled(rect, 10.0, lay((255, 255, 255), bg, a));
-        painter.rect_stroke(rect, 10.0, Stroke::new(1.0, lay((255, 255, 255), 0.08, a)), StrokeKind::Inside);
-        painter.text(rect.center(), Align2::CENTER_CENTER, label, crate::bold_font(12.5), Color32::from_rgba_unmultiplied(150, 158, 175, a));
-    }
-    let _ = ink;
 }
 
 // ─────────────────────────── 岛内灯箱 ───────────────────────────

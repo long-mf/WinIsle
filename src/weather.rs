@@ -955,6 +955,97 @@ fn fetch_hours_at(lat: f64, lon: f64) -> Vec<Hour> {
     }
 }
 
+/// 兜底源成功时，按归一化结构落盘缓存（供断网时展示上次数据）。
+fn save_cache_weather(city_key: &str, w: &Weather) {
+    let days: Vec<serde_json::Value> = w
+        .days
+        .iter()
+        .map(|d| {
+            serde_json::json!({
+                "date": d.date, "week": d.week, "high": d.high, "low": d.low,
+                "day_type": d.day_type, "sunrise": d.sunrise, "sunset": d.sunset,
+                "aqi": d.aqi, "wind_dir": d.wind_dir, "wind_level": d.wind_level, "notice": d.notice,
+            })
+        })
+        .collect();
+    let hours: Vec<serde_json::Value> = w
+        .hours
+        .iter()
+        .map(|h| serde_json::json!({ "label": h.label, "temp": h.temp, "sky": format!("{:?}", h.sky) }))
+        .collect();
+    let pack = serde_json::json!({
+        "city_key": city_key,
+        "fetched_at": w.fetched_at,
+        "weather": {
+            "city": w.city, "temp": w.temp, "humidity": w.humidity, "pm25": w.pm25, "pm10": w.pm10,
+            "quality": w.quality, "ganmao": w.ganmao, "updated": w.updated, "today_type": w.today_type,
+            "days": days, "hours": hours,
+        }
+    });
+    let _ = std::fs::write(cache_path(), pack.to_string());
+}
+
+/// 解析上面写入的归一化缓存。
+fn load_cache_weather(pack: &serde_json::Value, ck: &str) -> Option<Weather> {
+    let wx = pack.get("weather")?;
+    let mut w = Weather {
+        city_key: ck.to_string(),
+        city: wx.get("city").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        temp: wx.get("temp").and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
+        humidity: wx.get("humidity").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        pm25: wx.get("pm25").and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
+        pm10: wx.get("pm10").and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
+        quality: wx.get("quality").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        ganmao: wx.get("ganmao").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        updated: wx.get("updated").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        today_type: wx.get("today_type").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        fetched_at: pack.get("fetched_at").and_then(|x| x.as_u64()).unwrap_or_else(now_secs),
+        from_cache: true,
+        ..Default::default()
+    };
+    if let Some(days) = wx.get("days").and_then(|x| x.as_array()) {
+        for d in days {
+            w.days.push(Day {
+                date: d.get("date").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                week: d.get("week").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                high: d.get("high").and_then(|x| x.as_i64()).unwrap_or(0) as i32,
+                low: d.get("low").and_then(|x| x.as_i64()).unwrap_or(0) as i32,
+                day_type: d.get("day_type").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                sunrise: d.get("sunrise").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                sunset: d.get("sunset").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                aqi: d.get("aqi").and_then(|x| x.as_i64()).unwrap_or(0) as i32,
+                wind_dir: d.get("wind_dir").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                wind_level: d.get("wind_level").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                notice: d.get("notice").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+            });
+        }
+    }
+    if let Some(hours) = wx.get("hours").and_then(|x| x.as_array()) {
+        for h in hours {
+            let s = h.get("sky").and_then(|x| x.as_str()).unwrap_or("Cloud");
+            let sky = match s {
+                "Sun" => Sky::Sun,
+                "Partly" => Sky::Partly,
+                "Rain" => Sky::Rain,
+                "Thunder" => Sky::Thunder,
+                "Snow" => Sky::Snow,
+                "Fog" => Sky::Fog,
+                "Night" => Sky::Night,
+                _ => Sky::Cloud,
+            };
+            w.hours.push(Hour {
+                label: h.get("label").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                temp: h.get("temp").and_then(|x| x.as_i64()).unwrap_or(0) as i32,
+                sky,
+            });
+        }
+    }
+    if w.days.is_empty() {
+        return None;
+    }
+    Some(w)
+}
+
 fn cache_path() -> std::path::PathBuf {
     crate::paths::file("weather_cache.json")
 }
@@ -977,6 +1068,9 @@ pub fn load_cache(city_key: &str) -> Option<Weather> {
     if !city_key.is_empty() && ck != city_key {
         return None;
     }
+    if let Some(w) = load_cache_weather(&pack, ck) {
+        return Some(w);
+    }
     let raw = pack.get("raw")?;
     let mut w = parse_itboy(raw)?;
     w.fetched_at = pack.get("fetched_at").and_then(|x| x.as_u64()).unwrap_or_else(now_secs);
@@ -984,7 +1078,185 @@ pub fn load_cache(city_key: &str) -> Option<Weather> {
     Some(w)
 }
 
-/// 线上拉取（阻塞，调用方应放到后台线程）。中国城市成功后写入缓存。
+/// 从 `open` 之后到第一个 `close` 之间的子串。
+fn between<'a>(s: &'a str, open: &str, close: &str) -> Option<&'a str> {
+    let i = s.find(open)? + open.len();
+    let j = s[i..].find(close)? + i;
+    Some(&s[i..j])
+}
+
+/// 去掉全部 HTML 标签，返回纯文本（trim）。
+fn strip_tags(s: &str) -> String {
+    let mut out = String::new();
+    let mut inn = false;
+    for c in s.chars() {
+        match c {
+            '<' => inn = true,
+            '>' => inn = false,
+            _ if !inn => out.push(c),
+            _ => {}
+        }
+    }
+    out.trim().to_string()
+}
+
+/// 从文本里按出现顺序提取所有整数（支持负号），用 `℃`/`/` 等非数字分隔。
+fn parse_ints(s: &str) -> Vec<i32> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let flush = |cur: &mut String, out: &mut Vec<i32>| {
+        if !cur.is_empty() {
+            if let Ok(v) = cur.parse::<i32>() {
+                out.push(v);
+            }
+            cur.clear();
+        }
+    };
+    for c in s.chars() {
+        if c == '-' || c.is_ascii_digit() {
+            cur.push(c);
+        } else {
+            flush(&mut cur, &mut out);
+        }
+    }
+    flush(&mut cur, &mut out);
+    out
+}
+
+/// 公历天数 -> (年, 月, 日)（Howard Hinnant civil_from_days）。
+fn civil_from_days(z: i64) -> (i64, i64, i64) {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+/// 兜底天气源：解析中国天气网 7 天页（`www.weather.com.cn/weather/{code}.shtml`）。
+/// 该页面国内直连可用，无需 key；再叠加 d1 实时观测补当前温度/AQI/湿度。
+fn fetch_cn(city_key: &str) -> Option<Weather> {
+    if city_key.len() != 9 || !city_key.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let url = format!("http://www.weather.com.cn/weather/{}.shtml", city_key);
+    let text = http_get_text(
+        &url,
+        Some("http://www.weather.com.cn/"),
+        3000,
+        6000,
+        1024 * 1024,
+    )?;
+    let list = between(&text, "class=\"t clearfix\"", "</ul>")?;
+    let st = crate::platform::local_time();
+    let base = days_from_civil(st.wYear as i64, st.wMonth as i64, st.wDay as i64);
+
+    let mut w = Weather {
+        city_key: city_key.to_string(),
+        ganmao: "数据来自中国天气网，仅供参考".to_string(),
+        fetched_at: now_secs(),
+        ..Default::default()
+    };
+
+    let mut idx: i64 = 0;
+    for li in list.split("<li").skip(1) {
+        if w.days.len() >= 7 {
+            break;
+        }
+        let h1 = between(li, "<h1>", "</h1>").map(strip_tags).unwrap_or_default();
+        let tem = between(li, "<p class=\"tem\">", "</p>").unwrap_or("");
+        let temps = parse_ints(&strip_tags(tem));
+        let (mut high, mut low) = match temps.len() {
+            0 => {
+                idx += 1;
+                continue;
+            }
+            1 => (temps[0], temps[0]),
+            _ => (temps[0], temps[1]),
+        };
+        if high < low {
+            std::mem::swap(&mut high, &mut low);
+        }
+        // 天气现象：<p title="多云" class="wea">
+        let mut day_type = String::new();
+        if let Some(pos) = li.find("class=\"wea\"") {
+            if let Some(tpos) = li[..pos].rfind("title=\"") {
+                if let Some(end) = li[tpos + 7..].find('"') {
+                    day_type = li[tpos + 7..tpos + 7 + end].to_string();
+                }
+            }
+        }
+        // 风：<p class="win"> ... <span title="西北风"> ... <i>2级</i>
+        let (mut wind_dir, mut wind_level) = (String::new(), String::new());
+        if let Some(win) = between(li, "class=\"win\"", "</p>") {
+            if let Some(tpos) = win.find("title=\"") {
+                if let Some(end) = win[tpos + 7..].find('"') {
+                    wind_dir = win[tpos + 7..tpos + 7 + end].to_string();
+                }
+            }
+            if let Some(i0) = win.find("<i>") {
+                if let Some(end) = win[i0 + 3..].find("</i>") {
+                    wind_level = win[i0 + 3..i0 + 3 + end].trim().to_string();
+                }
+            }
+        }
+        let (yy, mm, dd) = civil_from_days(base + idx);
+        let date = format!("{:04}-{:02}-{:02}", yy, mm, dd);
+        let _ = h1; // h1 仅为“11日（今天）”等人读标签，实际日期用本机今天+偏移
+        w.days.push(Day {
+            week: week_cn(&date),
+            date,
+            high,
+            low,
+            day_type,
+            wind_dir,
+            wind_level,
+            ..Default::default()
+        });
+        idx += 1;
+    }
+    if w.days.is_empty() {
+        return None;
+    }
+    // 实时观测补当前温度 / 湿度 / AQI / 现象
+    if let Some(rt) = fetch_realtime(city_key) {
+        w.temp = rt.temp;
+        if !rt.humidity.is_empty() {
+            w.humidity = rt.humidity;
+        }
+        if rt.pm25 > 0.0 {
+            w.pm25 = rt.pm25;
+        }
+        if !rt.quality.is_empty() {
+            w.quality = rt.quality;
+        }
+        if !rt.weather.is_empty() {
+            w.today_type = rt.weather;
+        }
+        if !rt.updated.is_empty() {
+            w.updated = rt.updated;
+        }
+        if let Some(d) = w.days.first_mut() {
+            if !rt.wind_dir.is_empty() {
+                d.wind_dir = rt.wind_dir;
+            }
+            if !rt.wind_level.is_empty() {
+                d.wind_level = rt.wind_level;
+            }
+        }
+    }
+    if w.today_type.is_empty() {
+        w.today_type = w.days.first().map(|d| d.day_type.clone()).unwrap_or_default();
+    }
+    w.hours = fetch_hours(city_key);
+    save_cache_weather(city_key, &w);
+    Some(w)
+}
+
 pub fn fetch(city_key: &str) -> Result<Weather, String> {
     if let Some(rest) = city_key.strip_prefix("geo:") {
         let mut it = rest.split(',');
@@ -1005,19 +1277,46 @@ pub fn fetch(city_key: &str) -> Result<Weather, String> {
         .timeout_connect(Duration::from_secs(3))
         .timeout_read(Duration::from_secs(6))
         .build();
-    let resp = agent
-        .get(&url)
-        .set("User-Agent", "WinIsle-Weather")
-        .call()
-        .map_err(|e| format!("请求失败：{e}"))?;
+    let resp = match agent.get(&url).set("User-Agent", "WinIsle-Weather").call() {
+        Ok(r) => r,
+        Err(e) => {
+            // 主源不可用（如 403/网络波动）时，回退中国天气网 7 天页
+            if let Some(w) = fetch_cn(city_key) {
+                return Ok(w);
+            }
+            return Err(format!("请求失败：{e}"));
+        }
+    };
     let mut s = String::new();
-    resp.into_reader()
+    if resp
+        .into_reader()
         .take(512 * 1024)
         .read_to_string(&mut s)
-        .map_err(|e| format!("读取失败：{e}"))?;
-    let root: serde_json::Value =
-        serde_json::from_str(s.trim_start_matches('\u{feff}')).map_err(|e| format!("解析失败：{e}"))?;
-    let mut w = parse_itboy(&root).ok_or_else(|| "数据格式异常".to_string())?;
+        .is_err()
+    {
+        if let Some(w) = fetch_cn(city_key) {
+            return Ok(w);
+        }
+        return Err("读取失败".to_string());
+    }
+    let root: serde_json::Value = match serde_json::from_str(s.trim_start_matches('\u{feff}')) {
+        Ok(v) => v,
+        Err(_) => {
+            if let Some(w) = fetch_cn(city_key) {
+                return Ok(w);
+            }
+            return Err("解析失败".to_string());
+        }
+    };
+    let mut w = match parse_itboy(&root) {
+        Some(w) => w,
+        None => {
+            if let Some(w) = fetch_cn(city_key) {
+                return Ok(w);
+            }
+            return Err("数据格式异常".to_string());
+        }
+    };
     // 实时层用中国天气网官方观测覆盖 itboy 的滞后实时值（温度 / 湿度 / AQI / 天气现象 / 风）
     if let Some(rt) = fetch_realtime(city_key) {
         w.temp = rt.temp;

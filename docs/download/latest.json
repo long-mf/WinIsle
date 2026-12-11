@@ -1,17 +1,17 @@
 {
-    "version": "1.0.2",
-    "notes": "WinIsle 1.0.2：黄金模块走势图支持「今日 / 2日 / 5日 / 日K / 月K / 年K」多周期切换；日K 为真实日线蜡烛（2006→今，全历史），支持拖动平移 + 滚轮缩放；2日/5日 为连续多日走势（历史真实收盘 + 今日真实分时，PAXG 15 分钟线补全）；并修正收起态「黄金」价格与天气/时间未在同一水平线的问题（金额、涨跌幅与时钟共用同一基线，视觉对齐）。支持人民币(¥/克) 与 美元($/盎司) 切换联动，实时/离线徽标与币种切换统一胶囊样式。",
+    "version": "1.0.3",
+    "notes": "WinIsle 1.0.3：天气城市下拉支持收藏城市实时温度、自动去重当前城市，窄化布局 + 长名省略号 + 平滑滚动并隔离底层页面滚动；修复天气数据源（原接口返回 403，改为中国天气网官方源兜底并缓存）；便签与生活编辑页统一返回箭头和便签风格，便签移除取消按钮、保存按钮统一幽灵样式；优化高频滚轮合帧与按显示器刷新率出帧，黄金新增「较昨 15:00」参考涨跌与汇率展示。",
     "setup": {
-        "name": "WinIsle-Setup-1.0.2.exe",
-        "url": "download/WinIsle-Setup-1.0.2.exe",
-        "size": 6152398,
-        "sha256": "1d081cf055d319352a3fa068892b0dffbaf1c46ecbe7864b92771310f1f45ee1"
+        "name": "WinIsle-Setup-1.0.3.exe",
+        "url": "download/WinIsle-Setup-1.0.3.exe",
+        "size": 7122192,
+        "sha256": "71745340f7e14efd4c554c16ad2225688d93a58e530d3baaad3f3cfd3d1c2ffd"
     },
     "portable": {
-        "name": "WinIsle-1.0.2-portable.zip",
-        "url": "download/WinIsle-1.0.2-portable.zip",
-        "size": 5447644,
-        "sha256": "9f92656cf08e20255bcaf021fc8864cfceeeebfbaef12dcdbb4e21d13b0ee980"
+        "name": "WinIsle-1.0.3-portable.zip",
+        "url": "download/WinIsle-1.0.3-portable.zip",
+        "size": 6930541,
+        "sha256": "d3e087e4f77004dcd03ab31e2777e692829ce7f5323da94d900236798e1736b4"
     },
     "pub_date": "2026-12-11"
 }

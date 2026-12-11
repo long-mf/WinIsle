@@ -454,6 +454,13 @@ fn subsidy_calc(start: (i32, u32, u32), end: (i32, u32, u32), brs: &[Bracket]) -
 // ===================== 绘制辅助 =====================
 fn c(r: u8, g: u8, b: u8, a: u8) -> Color32 { Color32::from_rgba_unmultiplied(r, g, b, a) }
 
+/// 把低透明度同色淡底预混成不透明色（避免逐次 alpha 叠色被渲染器放大、发艳发闷，见坑 A）。
+/// base = 所在背景色（岛体/内容区底色），col = 目标色，t = 目标不透明度。
+fn lay_on(base: [u8; 3], col: (u8, u8, u8), t: f32, a: u8) -> Color32 {
+    let m = |b: u8, cc: u8| (b as f32 + (cc as f32 - b as f32) * t).round().clamp(0.0, 255.0) as u8;
+    Color32::from_rgba_unmultiplied(m(base[0], col.0), m(base[1], col.1), m(base[2], col.2), a)
+}
+
 fn chip(ui: &mut egui::Ui, painter: &egui::Painter, rect: Rect, id: egui::Id, label: &str,
         fs: f32, fg: Color32, bg: Color32, hover: Color32) -> bool {
     let hov = ui.rect_contains_pointer(rect);
@@ -475,8 +482,10 @@ fn text_field(ui: &mut egui::Ui, painter: &egui::Painter, rect: Rect, id: egui::
     }
     let focused = ui.memory(|m| m.has_focus(id));
     let hot = focused || hovered;
-    painter.rect_stroke(rect, 8.0,
-        Stroke::new(1.0, c(52, 211, 153, if hot { 140 } else { 40 })),
+    let aa = ink.a();
+    // 便签同款：静息=淡白细描边(14%)，聚焦/悬停=薄荷
+    painter.rect_stroke(rect, 10.0,
+        Stroke::new(1.0, if hot { c(52, 211, 153, 150) } else { c(255, 255, 255, (aa as f32 * 0.14) as u8) }),
         StrokeKind::Inside);
     if hovered { ui.ctx().set_cursor_icon(egui::CursorIcon::Text); }
     // 悬浮/常驻置顶窗口常被视为“未聚焦”，egui 因而不画插入符；临时把 input.focused 置真以强制绘制 caret
@@ -515,7 +524,7 @@ fn text_field(ui: &mut egui::Ui, painter: &egui::Painter, rect: Rect, id: egui::
 }
 
 // ===================== 主绘制 =====================
-pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, rect: Rect, e: f32, st: &mut LifeState) {
+pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, rect: Rect, e: f32, st: &mut LifeState, bg: [u8; 3]) {
     let af = ((e - 0.5) * 2.0).clamp(0.0, 1.0);
     let a = (af * 255.0) as u8;
     let ink = c(233, 236, 242, a);
@@ -576,7 +585,7 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, rect: Rect, e: f32, st: 
     }
 
     if st.edit.is_some() {
-        draw_editor(ui, painter, rect, a, ink, muted, muted2, accent, danger, st);
+        draw_editor(ui, painter, rect, a, ink, muted, muted2, accent, danger, st, bg);
     }
 }
 
@@ -775,15 +784,18 @@ fn seg(ui: &mut egui::Ui, painter: &egui::Painter, rect: Rect, id: egui::Id,
 #[allow(clippy::too_many_arguments)]
 fn draw_editor(ui: &mut egui::Ui, painter: &egui::Painter, rect: Rect, a: u8,
                ink: Color32, muted: Color32, muted2: Color32, accent: Color32, danger: Color32,
-               st: &mut LifeState) {
+               st: &mut LifeState, bg: [u8; 3]) {
     let Some(mut ed) = st.edit.clone() else { return; };
-    let ov = Rect::from_min_max(Pos2::new(rect.left() + 6.0, rect.top() + 6.0),
-                                Pos2::new(rect.right() - 6.0, rect.bottom() - 6.0));
-    painter.rect_filled(ov, 14.0, c(24, 26, 33, 255));
-    painter.rect_stroke(ov, 14.0, Stroke::new(1.0, c(52, 211, 153, (a as f32 * 0.10) as u8)), StrokeKind::Inside);
+    // 便签风格：铺满内容区（右侧两角随岛体圆角、左侧直角），不再用内嵌浮层卡片
+    let cr = (rect.height() * 0.5).min(16.0).min(rect.width() * 0.5).round() as u8;
+    painter.rect_filled(rect, egui::CornerRadius { nw: 0, ne: cr, sw: 0, se: cr }, c(bg[0], bg[1], bg[2], a));
 
-    let lx = ov.left() + 16.0;
-    let rx = ov.right() - 16.0;
+    let pad_x = 16.0;
+    let pad_bottom = 14.0;
+    let lx = rect.left() + pad_x;
+    let rx = rect.right() - pad_x;
+    let hd_top = rect.top() + 16.0;
+    let hd_h = 26.0;
     let label_w = 50.0;
     let is_b = ed.kind == 0;
     // 调试：自动聚焦姓名框（WINISLE_LIFE_FOCUS=1），用于验证插入符
@@ -794,10 +806,21 @@ fn draw_editor(ui: &mut egui::Ui, painter: &egui::Painter, rect: Rect, a: u8,
         (true, false) => "新增生日", (true, true) => "编辑生日",
         (false, false) => "新增纪念日", (false, true) => "编辑纪念日",
     };
-    painter.text(Pos2::new(lx, ov.top() + 15.0), Align2::LEFT_TOP, title, crate::bold_font(15.0), ink);
+    // 左上返回箭头（便签同款手绘 chevron），返回=关闭表单
+    let back_c = Pos2::new(lx + 9.0, hd_top + hd_h * 0.5);
+    crate::paint_back_arrow(painter, back_c, muted);
+    let back_hit = Rect::from_center_size(back_c, Vec2::new(28.0, 28.0));
+    let back_resp = ui.interact(back_hit, egui::Id::new("life_ed_back"), egui::Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if back_resp.clicked() { st.edit = None; return; }
+    painter.text(Pos2::new(lx + 26.0, hd_top + hd_h * 0.5), Align2::LEFT_CENTER, title, crate::bold_font(17.0), ink);
 
-    let by = ov.bottom() - 44.0;
-    let bh = 30.0;
+    // 底部按钮（便签同款：统一 84×34、圆角 10、整组靠右）
+    let btn_h = 34.0;
+    let gap = 8.0;
+    let btn_y = rect.bottom() - pad_bottom - btn_h;
+    let bw = 84.0;
+    let by = btn_y;
 
     let yr = ed.year.trim().parse::<i32>().ok();
     let mo = ed.month.trim().parse::<u32>().ok();
@@ -805,10 +828,10 @@ fn draw_editor(ui: &mut egui::Ui, painter: &egui::Painter, rect: Rect, a: u8,
     let date_ok = matches!((yr, mo, dy), (Some(y), Some(m), Some(d)) if (1900..=2200).contains(&y) && (1..=12).contains(&m) && (1..=31).contains(&d));
 
     if ed.pick_open {
-        let area = Rect::from_min_max(Pos2::new(lx, ov.top() + 44.0), Pos2::new(rx, by - 8.0));
+        let area = Rect::from_min_max(Pos2::new(lx, hd_top + hd_h + 10.0), Pos2::new(rx, by - 8.0));
         draw_date_picker(ui, painter, area, &mut ed, a, ink, muted, muted2, accent);
     } else {
-        let mut y = ov.top() + 46.0;
+        let mut y = hd_top + hd_h + 12.0;
         let rh = 30.0;
         let gap = 12.0;
         // 名称
@@ -850,7 +873,7 @@ fn draw_editor(ui: &mut egui::Ui, painter: &egui::Painter, rect: Rect, a: u8,
             _ => "点击选择日期".to_string(),
         };
         let dh = ui.rect_contains_pointer(disp);
-        painter.rect_stroke(disp, 8.0, Stroke::new(1.0, c(52, 211, 153, (a as f32 * if dh { 0.42 } else { 0.16 }) as u8)), StrokeKind::Inside);
+        painter.rect_stroke(disp, 10.0, Stroke::new(1.0, if dh { c(52, 211, 153, 150) } else { c(255, 255, 255, (a as f32 * 0.14) as u8) }), StrokeKind::Inside);
         painter.text(Pos2::new(disp.left() + 9.0, disp.center().y), Align2::LEFT_CENTER, disp_txt, FontId::proportional(12.0), if date_ok { ink } else { muted2 });
         let bhv = ui.rect_contains_pointer(brow);
         painter.text(brow.center(), Align2::CENTER_CENTER, "选择", FontId::proportional(11.5), if bhv { accent } else { muted });
@@ -864,11 +887,17 @@ fn draw_editor(ui: &mut egui::Ui, painter: &egui::Painter, rect: Rect, a: u8,
             if ed.pick_m == 0 { ed.pick_m = mo.unwrap_or(t.1); }
         }
     }
-    if ed.id.is_some() {
-        let dr = Rect::from_min_size(Pos2::new(rx - 206.0, by), Vec2::new(56.0, bh));
+    // 按钮靠右成组（便签同款）：删除（危险 ghost，仅编辑已有）| 保存（薄荷 primary）
+    let show_del = ed.id.is_some();
+    let count = if show_del { 2.0 } else { 1.0 };
+    let group_w = bw * count + gap * (count - 1.0);
+    let start = rx - group_w;
+    if show_del {
+        let dr = Rect::from_min_size(Pos2::new(start, by), Vec2::new(bw, btn_h));
         let dh = ui.rect_contains_pointer(dr);
-        painter.rect_stroke(dr, 8.0, Stroke::new(1.0, c(244, 114, 114, (a as f32 * if dh { 0.55 } else { 0.30 }) as u8)), StrokeKind::Inside);
-        painter.text(dr.center(), Align2::CENTER_CENTER, "删除", FontId::proportional(11.5), danger);
+        painter.rect_stroke(dr, 10.0, Stroke::new(1.0, lay_on(bg, (242, 112, 92), if dh { 0.44 } else { 0.26 }, a)), StrokeKind::Inside);
+        painter.text(dr.center(), Align2::CENTER_CENTER, "删除", crate::bold_font(12.5),
+            if dh { danger } else { c(242, 112, 92, (a as f32 * 0.85) as u8) });
         if dh { ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand); }
         if ui.interact(dr, egui::Id::new("life_ed_del"), egui::Sense::click()).clicked() {
             let id = ed.id.unwrap();
@@ -878,16 +907,11 @@ fn draw_editor(ui: &mut egui::Ui, painter: &egui::Painter, rect: Rect, a: u8,
             return;
         }
     }
-    let cr = Rect::from_min_size(Pos2::new(rx - 142.0, by), Vec2::new(64.0, bh));
-    let ch = ui.rect_contains_pointer(cr);
-    painter.rect_stroke(cr, 8.0, Stroke::new(1.0, c(52, 211, 153, (a as f32 * 0.20) as u8)), StrokeKind::Inside);
-    painter.text(cr.center(), Align2::CENTER_CENTER, "取消", FontId::proportional(11.5), if ch { ink } else { muted });
-    if ch { ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand); }
-    if ui.interact(cr, egui::Id::new("life_ed_cancel"), egui::Sense::click()).clicked() { st.edit = None; return; }
-    let sr = Rect::from_min_size(Pos2::new(rx - 70.0, by), Vec2::new(70.0, bh));
+    let sr = Rect::from_min_size(Pos2::new(start + if show_del { bw + gap } else { 0.0 }, by), Vec2::new(bw, btn_h));
     let sh = ui.rect_contains_pointer(sr);
-    painter.rect_stroke(sr, 8.0, Stroke::new(1.0, c(52, 211, 153, (a as f32 * if sh { 0.62 } else { 0.42 }) as u8)), StrokeKind::Inside);
-    painter.text(sr.center(), Align2::CENTER_CENTER, "保存", crate::bold_font(11.5), accent);
+    // 保存：无填充，仅薄荷描边 + 文字（与删除同款式，全局保存样式统一）
+    painter.rect_stroke(sr, 10.0, Stroke::new(1.0, lay_on(bg, (52, 211, 153), if sh { 0.62 } else { 0.42 }, a)), StrokeKind::Inside);
+    painter.text(sr.center(), Align2::CENTER_CENTER, "保存", crate::bold_font(12.5), accent);
     if sh { ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand); }
     if ui.interact(sr, egui::Id::new("life_ed_save"), egui::Sense::click()).clicked() && date_ok {
         let (yy, mm, dd) = (yr.unwrap(), mo.unwrap(), dy.unwrap());
