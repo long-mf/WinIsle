@@ -4164,7 +4164,8 @@ if self.hwnd == 0 {
                         };
                         let icon_cx = x + 8.0;
                         draw_nav_icon(painter, 7, egui::pos2(icon_cx, cy), 15.0, gold);
-                        let pf = bold_font(13.0);
+                        // 与天气/时间同源：同一 bold 13.5 字体、同一基线(cy-0.5)，保证同一水平线
+                        let pf = bold_font(13.5);
                         let pr = painter.text(
                             egui::pos2(icon_cx + 11.0, cy - 0.5),
                             egui::Align2::LEFT_CENTER,
@@ -4175,7 +4176,7 @@ if self.hwnd == 0 {
                         let sign = if up { "+" } else { "-" };
                         let chg = format!("{}{}%", sign, pct);
                         let cr = painter.text(
-                            egui::pos2(pr.right() + 5.0, cy + 0.5),
+                            egui::pos2(pr.right() + 5.0, cy - 0.5),
                             egui::Align2::LEFT_CENTER,
                             &chg,
                             egui::FontId::proportional(11.0),
